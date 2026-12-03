@@ -719,6 +719,9 @@ export async function runRpcMode(runtimeHost: AgentSessionRuntime): Promise<neve
 				return success(id, "get_commands", { commands });
 			}
 
+			case "get_extensions":
+				return success(id, "get_extensions", { paths: session.extensionRunner.getExtensionPaths() });
+
 			default: {
 				const unknownCommand = command as { type: string };
 				return error(id, unknownCommand.type, `Unknown command: ${unknownCommand.type}`);

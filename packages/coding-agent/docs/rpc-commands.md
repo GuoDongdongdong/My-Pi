@@ -833,6 +833,18 @@ Each command has:
 
 **Note**: Built-in TUI commands (`/settings`, `/hotkeys`, etc.) are not included. They are handled only in interactive mode and would not execute if sent via `prompt`.
 
+### get_extensions
+
+List the extension paths loaded in the current runtime, including extensions that do not register commands.
+
+```json
+{"type":"get_extensions"}
+```
+
+```json
+{"type":"response","command":"get_extensions","success":true,"data":{"paths":["/project/.pi/extensions/example.ts"]}}
+```
+
 ## Model object
 
 Model commands return the complete configured model definition. Costs are in US dollars per million tokens.

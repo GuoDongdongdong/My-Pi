@@ -71,7 +71,8 @@ export type RpcCommand =
 	| { id?: string; type: "get_messages" }
 
 	// Commands (available for invocation via prompt)
-	| { id?: string; type: "get_commands" };
+	| { id?: string; type: "get_commands" }
+	| { id?: string; type: "get_extensions" };
 
 // ============================================================================
 // RPC Slash Command (for get_commands response)
@@ -240,6 +241,7 @@ export type RpcResponse =
 			success: true;
 			data: { commands: RpcSlashCommand[] };
 	  }
+	| { id?: string; type: "response"; command: "get_extensions"; success: true; data: { paths: string[] } }
 
 	// Error response (any command can fail)
 	| { id?: string; type: "response"; command: string; success: false; error: string };

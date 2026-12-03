@@ -183,6 +183,7 @@ function toSettingsError(scope: SettingsScope, error: unknown, path?: string): S
 	};
 }
 
+// jelly 一个简单的文件存储实现，使用proper-lockfile来保证并发安全
 export class FileSettingsStorage implements SettingsStorage {
 	private globalSettingsPath: string;
 	private projectSettingsPath: string;
@@ -220,7 +221,7 @@ export class FileSettingsStorage implements SettingsStorage {
 
 		throw (lastError as Error) ?? new Error("Failed to acquire settings lock");
 	}
-
+	// jelly 这个方法是核心，使用锁来保证在读取和写入设置文件时不会发生并发冲突，必须要统一使用这个API
 	withLock(scope: SettingsScope, fn: (current: string | undefined) => string | undefined): void {
 		const path = scope === "global" ? this.globalSettingsPath : this.projectSettingsPath;
 		const dir = dirname(path);
@@ -268,7 +269,7 @@ export class InMemorySettingsStorage implements SettingsStorage {
 		}
 	}
 }
-
+// 本质上从任何地方（文件系统 or 内存）中加载项目 or 全局 配置信息
 export class SettingsManager {
 	private storage: SettingsStorage;
 	private globalSettings: Settings;

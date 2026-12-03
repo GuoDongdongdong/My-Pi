@@ -1,11 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-
-function isAssistantMessage(message: unknown): message is AssistantMessage {
-	if (!message || typeof message !== "object") return false;
-	const role = (message as { role?: unknown }).role;
-	return role === "assistant";
-}
+import { replyMetricsEntryType } from "./web-chat/transcript.ts";
 
 export default function (pi: ExtensionAPI) {
 	let agentStartMs: number | null = null;
@@ -27,9 +22,11 @@ export default function (pi: ExtensionAPI) {
 		let cacheRead = 0;
 		let cacheWrite = 0;
 		let totalTokens = 0;
+		let reply: AssistantMessage | undefined;
 
 		for (const message of event.messages) {
-			if (!isAssistantMessage(message)) continue;
+			if (message.role !== "assistant") continue;
+			if (message.content.some((block) => block.type === "text" && block.text)) reply = message;
 			input += message.usage.input || 0;
 			output += message.usage.output || 0;
 			cacheRead += message.usage.cacheRead || 0;
@@ -42,6 +39,12 @@ export default function (pi: ExtensionAPI) {
 		const elapsedSeconds = elapsedMs / 1000;
 		const tokensPerSecond = output / elapsedSeconds;
 		const message = `TPS ${tokensPerSecond.toFixed(1)} tok/s. out ${output.toLocaleString()}, in ${input.toLocaleString()}, cache r/w ${cacheRead.toLocaleString()}/${cacheWrite.toLocaleString()}, total ${totalTokens.toLocaleString()}, ${elapsedSeconds.toFixed(1)}s`;
-		ctx.ui.notify(message, "info");
+		if (reply) {
+			const target = ctx.sessionManager.getBranch().findLast((entry) => entry.type === "message"
+				&& entry.message.role === "assistant" && entry.message.timestamp === reply.timestamp
+				&& entry.message.content.some((block) => block.type === "text" && block.text));
+			if (target) pi.appendEntry(replyMetricsEntryType, { replyId: target.id, text: message });
+		}
+		if (!process.env.PI_WEB_WORKSPACE) ctx.ui.notify(message, "info");
 	});
 }
