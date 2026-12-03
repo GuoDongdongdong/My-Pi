@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pi 工作台</title>
+  <link rel="stylesheet" href="/view.css">
+  <script src="/view.js" type="module"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="top-row">
+      <div class="top-actions" role="group" aria-label="会话操作">
+        <details id="extensions-panel" hidden>
+          <summary class="quiet disclosure">扩展</summary>
+          <section class="extensions-popover" aria-label="当前会话已加载的扩展">
+            <h2>已加载的扩展</h2>
+            <p id="extensions-feedback" role="status"></p>
+            <ul id="extensions-list"></ul>
+          </section>
+        </details>
+      </div>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="rail" aria-label="会话导航">
+      <div class="session-rail">
+        <span id="terminal-session-heading">会话</span>
+        <details id="workspace-rail" hidden open>
+          <summary class="disclosure">活跃会话 <span id="workspace-count">0</span></summary>
+          <nav id="active-sessions" aria-label="活跃会话"></nav>
+          <p id="workspace-feedback" role="status"></p>
+        </details>
+        <button id="new-session" class="quiet" type="button" aria-label="新建会话" title="新建会话" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+        </button>
+      </div>
+      <details id="history-rail" open>
+        <summary class="disclosure">历史会话</summary>
+        <div id="history-content">
+          <label for="session-search" class="sr-only">搜索会话</label>
+          <input id="session-search" type="search" placeholder="搜索历史会话">
+          <p id="session-feedback" role="status">等待连接</p>
+          <nav id="sessions" aria-label="会话列表"></nav>
+        </div>
+      </details>
+    </aside>
+    <main class="conversation">
+      <section id="empty" aria-labelledby="empty-title">
+        <span class="empty-mark" aria-hidden="true">&gt;_</span>
+        <h2 id="empty-title">开始一段对话</h2>
+        <p>把问题或任务交给 Pi。每一轮提问都会保留在目录里，方便回看。</p>
+      </section>
+      <section id="messages" class="hide-tools" aria-label="会话消息"></section>
+      <form id="composer">
+        <p id="status" role="status">正在连接</p>
+        <div id="activity" hidden><span id="activity-text" role="status"></span><time id="activity-elapsed" aria-label="已用时间" hidden></time></div>
+        <div id="command-menu" aria-label="斜杠命令建议" hidden></div>
+        <div class="composer-box">
+          <label for="prompt" class="sr-only">输入问题</label>
+          <textarea id="prompt" rows="2" placeholder="给 Pi 发消息，或输入 / 查看命令" required></textarea>
+          <span id="error" role="status"></span>
+          <div class="composer-actions">
+            <div class="composer-navigation">
+              <button id="toggle-tools" class="quiet" type="button" aria-pressed="false" title="显示工具调用">工具调用</button>
+              <button id="latest" class="quiet" type="button">回到最新</button>
+            </div>
+            <span id="composer-model" hidden><span id="model-id"></span><span id="model-thinking" hidden></span></span>
+            <button id="stop-run" class="primary" type="button" hidden>终止任务</button>
+          </div>
+        </div>
+      </form>
+    </main>
+    <aside class="conversation-rail" aria-label="当前对话导航和用量">
+      <details id="index" open>
+        <summary class="disclosure">提问目录 <span id="count">0</span></summary>
+        <div class="rail-search">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4.5"/><path d="m12 12 4 4"/></svg>
+          <label for="search" class="sr-only">搜索提问</label>
+          <input id="search" type="search" placeholder="搜索本次对话">
+        </div>
+        <nav id="questions" aria-label="提问目录"></nav>
+      </details>
+      <section id="usage-panel" aria-labelledby="usage-heading">
+        <div>
+          <h2 id="usage-heading" tabindex="-1">用量</h2>
+          <dl id="usage" class="usage-metrics">
+            <div><dt>上下文占用</dt><dd id="usage-context">—</dd></div>
+            <div><dt>输入 / 输出</dt><dd id="usage-io">—</dd></div>
+            <div><dt>缓存读取 / 写入</dt><dd id="usage-cache">—</dd></div>
+            <div><dt>会话费用</dt><dd id="usage-cost">—</dd></div>
+          </dl>
+        </div>
+        <div class="quota-row">
+          <h3>Codex 额度</h3>
+          <button id="refresh-quota" class="quiet" type="button" aria-label="刷新 Codex 额度" disabled>刷新</button>
+          <span id="codex-quota" role="status">未连接</span>
+        </div>
+      </section>
+    </aside>
+  </div>
+  <dialog id="question-dialog" aria-labelledby="question-title">
+    <p id="question-progress"></p>
+    <h2 id="question-title" tabindex="-1" autofocus></h2>
+    <form id="question-form">
+      <fieldset id="question-options" hidden><legend>选择一个答案</legend></fieldset>
+      <label id="question-custom" hidden>自定义回复
+        <textarea rows="3" name="answer" maxlength="4096"></textarea>
+      </label>
+      <p id="question-feedback" role="status"></p>
+      <div class="question-actions">
+        <button id="question-switch" class="quiet" type="button" hidden>切换会话</button>
+        <button id="stop-question-run" class="quiet" type="button" hidden>终止任务</button>
+        <button id="cancel-question" class="quiet" type="button">取消提问</button>
+        <button id="submit-question" class="primary" type="submit">提交答案</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="restart-dialog" aria-labelledby="restart-title" aria-describedby="restart-details">
+    <div class="picker-header"><h2 id="restart-title">重启 Pi 工作台？</h2></div>
+    <p id="restart-details">只有所有会话都空闲时才会重启。已保存的对话和浏览器授权会保留；空白会话和当前页面未发送的草稿不会保留。</p>
+    <p id="restart-feedback" role="status"></p>
+    <form class="question-actions">
+      <button id="cancel-restart" class="quiet" type="button" autofocus>取消</button>
+      <button id="confirm-restart" class="primary" type="submit">重启工作台</button>
+    </form>
+  </dialog>
+  <dialog id="session-picker" aria-labelledby="session-heading">
+    <div class="picker-header">
+      <h2 id="session-heading">切换会话</h2>
+      <button id="close-sessions" class="quiet" type="button">关闭</button>
+    </div>
+  </dialog>
+</body>
+</html>
