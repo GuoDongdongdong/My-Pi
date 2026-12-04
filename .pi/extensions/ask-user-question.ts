@@ -11,10 +11,9 @@ const parameters = Type.Object({
 				Type.Array(Type.String({ minLength: 1, maxLength: 80 }), {
 					minItems: 1,
 					maxItems: 6,
-					description: "Short single-choice options. Omit for a free-text question.",
+					description: "Short single-choice options. A custom answer is always available. Omit for a free-text question.",
 				}),
 			),
-			allowOther: Type.Optional(Type.Boolean({ default: true, description: "Offer a custom answer alongside options (default true)" })),
 		}),
 		{ minItems: 1, maxItems: 4, description: "Questions to ask in order" },
 	),
@@ -56,11 +55,11 @@ export default function askUserQuestion(pi: ExtensionAPI) {
 			}
 
 			const answers: Answer[] = [];
-			for (const [index, { question, options, allowOther = true }] of questions.entries()) {
+			for (const [index, { question, options }] of questions.entries()) {
 				if (signal?.aborted) break;
 				const reply = await ask(pi, ctx, signal, {
 					id: randomUUID(), question, position: index + 1, total: questions.length, options,
-					allowText: !options || allowOther,
+					allowText: true,
 				});
 				if (signal?.aborted || reply.kind === "cancel") break;
 				if (reply.kind === "option") {
@@ -98,17 +97,17 @@ async function ask(pi: ExtensionAPI, ctx: ExtensionToolContext, signal: AbortSig
 }
 
 async function askTerminal(ctx: ExtensionToolContext, signal: AbortSignal, question: WebQuestion): Promise<QuestionResponse> {
-	const { options, allowText, position, total } = question;
+	const { options, position, total } = question;
 	const title = total === 1 ? question.question : `(${position}/${total}) ${question.question}`;
 	if (options) {
 		const labels = options.map((option, index) => `${index + 1}. ${option}`);
 		const other = `${options.length + 1}. Other (type an answer)`;
-		if (allowText) labels.push(other);
+		labels.push(other);
 		const selected = await ctx.ui.select(title, labels, { signal });
 		if (signal.aborted || selected === undefined) return { kind: "cancel" };
 		const index = labels.indexOf(selected);
 		if (index >= 0 && index < options.length) return { kind: "option", index };
-		if (!allowText || selected !== other) throw new Error("Unknown option returned by the UI");
+		if (selected !== other) throw new Error("Unknown option returned by the UI");
 	}
 	const text = (await ctx.ui.input(title, undefined, { signal }))?.trim();
 	return signal.aborted || !text ? { kind: "cancel" } : { kind: "text", text };
