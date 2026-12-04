@@ -1,31 +1,36 @@
 import { execFile } from "node:child_process";
-import { constants } from "node:fs";
-import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { findPi } from "./launcher-platform.mjs";
+import { installWindowsLauncher } from "./install-windows-launcher.mjs";
 
 const run = promisify(execFile);
 const applications = join(homedir(), "Applications");
 const app = join(applications, "Pi Workbench.app");
 
 try {
-  if (platform() !== "darwin") throw new Error("Pi 工作台启动器仅适用于 macOS。");
-  await install();
-  console.log(`已安装 Pi 工作台：${app}`);
+  if (platform() !== "darwin" && platform() !== "win32") throw new Error("Pi 工作台双击启动器仅适用于 macOS 和 Windows。");
+  const agent = process.env.PI_CODING_AGENT_DIR?.replace(/^~[\\/]/, `${homedir()}/`);
+  const settings = {
+    PiNode: process.execPath,
+    PiCLI: await findPi(),
+    PiWorkspaceScript: fileURLToPath(new URL("./workspace.mjs", import.meta.url)),
+    PiProjectDirectory: process.cwd(),
+    PiPath: process.env.PATH ?? "",
+    ...(agent ? { PiAgentDirectory: resolve(agent) } : {}),
+  };
+  const launcher = platform() === "darwin" ? await installMacLauncher(settings) : await installWindowsLauncher(settings);
+  console.log(`已安装 Pi 工作台：${launcher}`);
 } catch (error) {
   console.error(error.stderr?.trim() || error.message);
   process.exitCode = 1;
 }
 
-async function install() {
-  const path = process.env.PATH ?? "";
-  const cli = await findExecutable(path, "pi");
-  const project = process.cwd();
+async function installMacLauncher(settings) {
   const source = fileURLToPath(new URL("./launcher.swift", import.meta.url));
-  const script = fileURLToPath(new URL("./workspace.mjs", import.meta.url));
-  const agent = process.env.PI_CODING_AGENT_DIR?.replace(/^~\//, `${homedir()}/`);
   await mkdir(applications, { recursive: true });
   const temporary = await mkdtemp(join(applications, ".pi-launcher-"));
   try {
@@ -43,12 +48,7 @@ async function install() {
       CFBundleShortVersionString: "1.0",
       CFBundleVersion: "1",
       NSHighResolutionCapable: true,
-      PiNode: process.execPath,
-      PiCLI: cli,
-      PiWorkspaceScript: script,
-      PiProjectDirectory: project,
-      PiPath: path,
-      ...(agent ? { PiAgentDirectory: resolve(agent) } : {}),
+      ...settings,
     };
     const info = join(contents, "Info.plist");
     await writeFile(info, `<?xml version="1.0" encoding="UTF-8"?>
@@ -70,14 +70,7 @@ ${Object.entries(fields).map(([key, value]) => `<key>${key}</key>${typeof value 
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
-}
-
-async function findExecutable(path, command) {
-  for (const dir of path.split(delimiter).filter(Boolean)) {
-    const candidate = resolve(dir, command);
-    try { await access(candidate, constants.X_OK); return candidate; } catch { /* Continue through PATH. */ }
-  }
-  throw new Error(`找不到 ${command}，请先安装 Node 版 Pi。`);
+  return app;
 }
 
 function xmlString(value) {

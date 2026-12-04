@@ -1,8 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
 import type { JsonAgentSessionEvent, RpcExtensionUIRequest, SessionEntry, SessionStats } from "@earendil-works/pi-coding-agent";
+import { createCompactionTask } from "./compaction.ts";
 import { parseQuestionResponse, type WebQuestion } from "./questions.ts";
 import type { ChatRoutes } from "./server.ts";
-import { type CommandResult, webCommands } from "./slash-commands.ts";
+import { describeTree, treeRpcCommand, treeRpcNotice, type TreeNavigation, type TreeResult } from "./session-tree.ts";
+import { type ShareResult, isHttpsUrl, shareRpcCommand, shareRpcNotice } from "./share.ts";
+import { type CommandResult, modelChoices, stepThinkingLevel, webCommands } from "./slash-commands.ts";
 import { displayBranch, type DisplayMessage } from "./transcript.ts";
 import { createUpdates } from "./updates.ts";
 import { startRpcWorker } from "./workspace-rpc.ts";
@@ -11,10 +15,15 @@ type Dialog = Extract<RpcExtensionUIRequest, { method: "select" | "input" | "con
 
 export function createWorkspaceWorker(id: string, cli: string, cwd: string, args: string[], onClose: () => void, common: Pick<ChatRoutes, "codexQuota" | "listSessions">) {
 	let running = false;
+	let completionId: string | undefined;
+	let completedAt: number | undefined;
+	let lastMessageAt = 0;
 	let activitySince: number | undefined;
 	let turn = 0;
 	let phase = "等待 Pi 输出";
-	let submitting = false;
+	let submitting = 0;
+	let sharing: { id: string; resolve: (result: ShareResult) => void } | undefined;
+	let treeSwitch: { prefix: string; resolve: (result: TreeResult) => void } | undefined;
 	let compacting = false;
 	let stopping = false;
 	let steering: ReturnType<typeof sendSteering> | undefined;
@@ -28,16 +37,23 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 	let loadedVersion = -1;
 	let cursor: string | undefined;
 	let leaf = "";
+	let sessionFile: string | undefined;
 	const entries = new Map<string, SessionEntry>();
 	const live: string[] = [];
 	const activeTools = new Map<string, string>();
 	const updates = createUpdates();
+	const compaction = createCompactionTask(() => { version++; updates.notify(); });
 	let history: DisplayMessage[] = [];
 	let usage = { model: undefined as string | undefined, thinking: "", context: undefined as SessionStats["contextUsage"], totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 } };
 	let refreshing: Promise<void> | undefined;
-	const client = startRpcWorker(cli, cwd, args, onEvent, () => { clearDialog(); onClose(); });
-	const canAbort = () => running || submitting || compacting || !!dialog;
-	const busy = () => canAbort() || stopping || !!steering;
+	const client = startRpcWorker(cli, cwd, args, onEvent, () => {
+		sharing?.resolve({ kind: "failed", message: "Pi 已退出，无法确认分享是否成功。" });
+		treeSwitch?.resolve({ kind: "failed", message: "Pi 会话进程已退出。" });
+		clearDialog();
+		onClose();
+	});
+	const canAbort = () => running || submitting > 0 || compacting || !!dialog;
+	const busy = () => canAbort() || compaction.running || stopping || !!steering || !!sharing || !!treeSwitch;
 	const canSteer = () => running && !compacting && !dialog && !stopping && !steering;
 	const displayName = () => name || firstPrompt || "新会话";
 
@@ -49,17 +65,18 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 			await refresh();
 			const tool = [...activeTools.values()].at(-1);
 			return {
-				workspace: true, sessionId: id, name: displayName(), leaf, busy: busy(), question, usage, notice,
+				workspace: true, sessionId: id, name: displayName(), leaf, busy: busy(), question, usage, notice, completionId, completedAt,
 				activitySince: busy() ? activitySince : undefined,
-				activity: compacting ? "正在压缩上下文" : tool ? `正在运行工具：${tool}`
-					: running ? phase && `${turn ? `第 ${turn} 步 · ` : ""}${phase}` : submitting ? "正在提交消息" : undefined,
+				compaction: compaction.status,
+				activity: sharing ? "正在分享会话" : compacting || compaction.running ? "正在压缩上下文" : tool ? `正在运行工具：${tool}`
+					: running ? `${turn ? `第 ${turn} 步 · ` : ""}${phase}` : submitting ? "正在提交消息" : undefined,
 				canAbort: canAbort(), canSteer: canSteer(), stopping,
 				live: live.some(Boolean) ? { id: "live", role: "assistant", label: "Pi", blocks: [{ type: "text", text: live.join("\n") }] } : undefined,
 				history: knownLeaf === leaf ? undefined : history,
 			};
 		},
 		switchSession: async () => 409,
-		listCommands: async () => webCommands((await client.request({ type: "get_commands" })).data.commands.filter(({ name }) => name !== "web-chat"))
+		listCommands: async () => webCommands((await client.request({ type: "get_commands" })).data.commands.filter(({ name }) => name !== "web-chat" && name !== shareRpcCommand && name !== treeRpcCommand))
 			.map((item) => item.name === "reload" ? { name: "reload", description: "确认后重启独立工作台" } : item),
 		async listExtensions() {
 			try {
@@ -73,6 +90,12 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 			}
 		},
 		command,
+		share: shareBranch,
+		async tree() {
+			await refresh();
+			return describeTree(entries.values(), leaf);
+		},
+		switchTree: navigateBranch,
 		submit: async (prompt) => {
 			if (busy()) return false;
 			await sendPrompt(prompt.startsWith("/") ? `/${prompt}` : prompt);
@@ -111,9 +134,15 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 	return {
 		routes,
 		ready: refresh,
+		async deletionTarget() {
+			// A snapshot started before the last turn settled may still be loading.
+			await refreshing;
+			await refresh();
+			return { leaf, path: sessionFile };
+		},
 		stop: client.stop,
 		busy,
-		info: () => ({ id, name: displayName(), state: question ? "waiting" : busy() ? "running" : "idle" }),
+		info: () => ({ id, name: displayName(), modified: lastMessageAt ? new Date(lastMessageAt).toISOString() : undefined, completionId, completedAt, state: question ? "waiting" : busy() ? "running" : "idle" }),
 	};
 
 	function displayExtensionPath(path: string) {
@@ -124,17 +153,31 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 
 	function onEvent(event: JsonAgentSessionEvent | RpcExtensionUIRequest) {
 		switch (event.type) {
-			case "agent_start": running = true; activitySince ??= Date.now(); break;
+			case "agent_start": compaction.clearResult(); running = true; activitySince ??= Date.now(); break;
 			case "turn_start": turn++; phase = "等待模型响应"; break;
 			case "auto_retry_start": phase = `等待重试（${event.attempt}/${event.maxAttempts}）`; break;
 			case "auto_retry_end": phase = "等待模型响应"; break;
-			case "agent_settled": running = false; activitySince = undefined; turn = 0; phase = "等待 Pi 输出"; live.length = 0; activeTools.clear(); clearDialog(); version++; break;
+			case "agent_settled":
+				// Record the end on the worker so polling cannot miss a short run in another tab.
+				if (running) {
+					completionId = randomUUID();
+					completedAt = event.aborted ? undefined : Date.now();
+				}
+				running = false; activitySince = undefined; turn = 0; phase = "等待 Pi 输出";
+				live.length = 0; activeTools.clear(); clearDialog(); version++;
+				break;
 			case "tool_execution_start": activeTools.set(event.toolCallId, event.toolName); break;
 			case "tool_execution_end": activeTools.delete(event.toolCallId); break;
 			case "compaction_start": compacting = true; break;
 			case "compaction_end": compacting = false; version++; break;
 			case "message_start": if (event.message.role === "assistant") live.length = 0; break;
-			case "message_end": if (event.message.role === "assistant") live.length = 0; version++; break;
+			case "message_end":
+				if (event.message.role === "assistant") live.length = 0;
+				if (event.message.role === "user" || event.message.role === "assistant") {
+					lastMessageAt = Math.max(lastMessageAt, event.message.timestamp);
+				}
+				version++;
+				break;
 			case "entry_appended": case "session_info_changed": case "thinking_level_changed": version++; break;
 			case "message_update": {
 				const delta = event.assistantMessageEvent;
@@ -142,13 +185,24 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 					live[delta.contentIndex] = (live[delta.contentIndex] ?? "") + delta.delta;
 					phase = "正在生成回复";
 				} else if (delta.type === "text_end") live[delta.contentIndex] = delta.content;
-				else if (delta.type === "thinking_start") phase = "";
+				else if (delta.type === "thinking_start") phase = "等待模型响应";
 				else if (delta.type === "toolcall_start") phase = `正在准备工具：${delta.toolName}`;
 				else return;
 				break;
 			}
 			case "extension_ui_request": {
 				if (event.method === "notify") {
+					if (event.message.startsWith(treeRpcNotice)) {
+						if (treeSwitch && event.message.startsWith(treeSwitch.prefix)) {
+							// The correlated notice comes from workspace-input in the trusted RPC child.
+							try { treeSwitch.resolve(JSON.parse(event.message.slice(treeSwitch.prefix.length)) as TreeResult); } catch { /* Ignore malformed notices. */ }
+						}
+						return;
+					}
+					if (event.message.startsWith(shareRpcNotice)) {
+						acceptShareNotice(event.message.slice(shareRpcNotice.length));
+						return;
+					}
 					if (event.message === "Extension loaded!" && event.notifyType !== "warning" && event.notifyType !== "error") return;
 					notice = event.message;
 				}
@@ -197,19 +251,83 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 		return 204;
 	}
 
+	async function navigateBranch(navigation: TreeNavigation): Promise<TreeResult> {
+		if (busy()) return { kind: "conflict", message: "请等当前会话空闲后再切换分支。" };
+		const id = randomUUID();
+		const { promise, resolve } = Promise.withResolvers<TreeResult>();
+		treeSwitch = { prefix: `${treeRpcNotice}${id}:`, resolve };
+		updates.notify();
+		const failed: TreeResult = { kind: "failed", message: "Pi 未能切换分支，请重新打开 /tree。" };
+		try {
+			const { data: { commands } } = await client.request({ type: "get_commands" });
+			// Do not send internal commands as prompts if the worker failed to load its bridge.
+			if (!commands.some(({ name, source }) => name === treeRpcCommand && source === "extension")) return failed;
+			const payload = Buffer.from(JSON.stringify(navigation)).toString("base64url");
+			await client.request({ type: "prompt", message: `/${treeRpcCommand} ${id} ${payload}` }, { timeout: null });
+			return await promise;
+		} catch {
+			return failed;
+		} finally {
+			treeSwitch = undefined;
+			version++;
+			updates.notify();
+		}
+	}
+
+	async function shareBranch(expectedLeaf: string): Promise<ShareResult> {
+		if (busy()) return { kind: "conflict", message: "请等当前会话空闲后再分享。" };
+		const id = randomUUID();
+		const { promise, resolve } = Promise.withResolvers<ShareResult>();
+		sharing = { id, resolve };
+		updates.notify();
+		const timer = setTimeout(() => resolve({ kind: "failed", message: "未及时收到分享结果，请先检查分享服务。" }), 80_000);
+		try {
+			const { data: { commands } } = await client.request({ type: "get_commands" });
+			// Without the bridge, RPC would interpret the command as a user prompt.
+			if (!commands.some(({ name, source }) => name === shareRpcCommand && source === "extension")) {
+				return { kind: "failed", message: "当前 Pi 没有加载网页分享扩展，请重新打开会话。" };
+			}
+			await client.request({ type: "prompt", message: `/${shareRpcCommand} ${id} ${Buffer.from(expectedLeaf).toString("base64url")}` });
+			return await promise;
+		} catch {
+			return { kind: "failed", message: "Pi 未能处理分享请求。" };
+		} finally {
+			clearTimeout(timer);
+			sharing = undefined;
+			updates.notify();
+		}
+	}
+
+	function acceptShareNotice(text: string) {
+		if (!sharing) return;
+		try {
+			const event: unknown = JSON.parse(text);
+			if (!event || typeof event !== "object" || !("id" in event) || event.id !== sharing.id || !("result" in event)) return;
+			const { result } = event;
+			if (!result || typeof result !== "object" || !("kind" in result)) return;
+			if (result.kind === "shared" && "url" in result && typeof result.url === "string" && isHttpsUrl(result.url)) {
+				const gistUrl = "gistUrl" in result && typeof result.gistUrl === "string" && isHttpsUrl(result.gistUrl) ? result.gistUrl : undefined;
+				sharing.resolve({ kind: "shared", url: result.url, gistUrl });
+			} else if ((result.kind === "failed" || result.kind === "conflict") && "message" in result && typeof result.message === "string") {
+				sharing.resolve({ kind: result.kind, message: result.message });
+			}
+		} catch { /* Ignore unrelated or malformed RPC notifications. */ }
+	}
+
 	async function sendSteering(prompt: string) {
 		const message = prompt.startsWith("/") ? `/${prompt}` : prompt;
 		return (await client.request({ type: "steer", message })).data.disposition;
 	}
 
-	async function sendPrompt(message: string) {
-		submitting = true;
+	async function sendPrompt(message: string, streamingBehavior?: "steer") {
+		submitting++;
 		notice = undefined;
 		updates.notify();
 		try {
-			await client.request({ type: "prompt", message });
+			const { data } = await client.request({ type: "prompt", message, streamingBehavior });
+			if (data.disposition === "queued") notice = "已加入引导队列，Pi 会在当前步骤结束后读取。";
 		} finally {
-			submitting = false;
+			submitting--;
 			version++;
 			updates.notify();
 		}
@@ -219,22 +337,37 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 		const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(input);
 		if (!match) return { status: 400, message: "请输入命令名称。" };
 		const [, key, args = ""] = match;
+		if (key === shareRpcCommand || key === treeRpcCommand) return { status: 404, message: "未找到此命令。" };
 		if (key === "resume") return { status: 200, action: "sessions" };
 		if (key === "session") return { status: 200, action: "usage" };
-		if (key === "hotkeys") return { status: 200, message: "Enter 发送，Shift+Enter 换行；Tab 补全命令。" };
-		if (busy()) return { status: 409, message: "这场会话正忙。你仍可以切换到其他会话。" };
+		if (stopping || sharing || treeSwitch || dialog) return { status: 409, message: "请等当前操作结束后再运行此命令。" };
 		try {
 			switch (key) {
 				case "name":
 					if (args) { await client.request({ type: "set_session_name", name: args }); name = args; }
 					return { status: 200, message: `会话名称：${displayName()}` };
 				case "model": {
+					if (!args) {
+						const [{ data: { models } }, { data: { model } }] = await Promise.all([
+							client.request({ type: "get_available_models" }), client.request({ type: "get_state" }),
+						]);
+						return modelChoices(models, model ? `${model.provider}/${model.id}` : undefined);
+					}
 					const split = args.indexOf("/");
 					if (split <= 0) return { status: 400, message: "用法：/model <provider/model>" };
 					await client.request({ type: "set_model", provider: args.slice(0, split), modelId: args.slice(split + 1) });
 					return { status: 200, message: `模型已切换到 ${args}` };
 				}
 				case "thinking":
+					if (args === "prev" || args === "next") {
+						const [{ data: state }, { data: { levels } }] = await Promise.all([
+							client.request({ type: "get_state" }), client.request({ type: "get_available_thinking_levels" }),
+						]);
+						if (stopping || sharing || dialog) return { status: 409, message: "请等当前操作结束后再调整思考等级。" };
+						const level = state.model?.reasoning ? stepThinkingLevel(levels, state.thinkingLevel, args) : undefined;
+						if (level !== undefined) await client.request({ type: "set_thinking_level", level });
+						return { status: 200 };
+					}
 					if (!args) return { status: 200, message: `思考级别：${usage.thinking || "off"}` };
 					if (args !== "off" && args !== "minimal" && args !== "low" && args !== "medium" && args !== "high" && args !== "xhigh" && args !== "max") {
 						return { status: 400, message: "思考级别无效。" };
@@ -242,16 +375,21 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 					await client.request({ type: "set_thinking_level", level: args });
 					return { status: 200, message: "思考级别已更新。" };
 				case "compact":
-					await client.request({ type: "compact", customInstructions: args || undefined });
-					return { status: 200, message: "已压缩上下文。" };
+					if (submitting || steering || compacting || compaction.running) return { status: 409, message: "请等当前提交或压缩结束后再重试。" };
+					// Unlike short RPC queries, this command waits for a model-generated summary.
+					return compaction.start(() => client.request({ type: "compact", customInstructions: args || undefined }, { timeout: null }));
 			}
 			const { commands } = (await client.request({ type: "get_commands" })).data;
 			const item = webCommands(commands).find(({ name }) => name === key);
 			if (item?.terminal || key === "web-chat") return { status: 400, message: `/${key} 不适用于独立工作台。` };
-			if (!commands.some(({ name }) => name === key)) return { status: 404, message: `未找到命令 /${key}。` };
-			// A command can open a blocking RPC dialog. Release the browser request so it can answer it.
-			if (busy()) return { status: 409, message: "这场会话正忙。" };
-			void sendPrompt(input).catch((error: unknown) => { notice = error instanceof Error ? error.message : "未能执行命令。"; });
+			const registered = commands.find(({ name }) => name === key);
+			if (!registered) return { status: 404, message: `未找到命令 /${key}。` };
+			// Extension commands dispatch before Pi checks streaming/compaction; skills and templates need the prompt path.
+			if (stopping || sharing || dialog || (registered.source !== "extension" && (compacting || compaction.running))) {
+				return { status: 409, message: "请等当前操作结束后再运行此命令。" };
+			}
+			// Release the HTTP request before an extension can block on a browser dialog.
+			void sendPrompt(input, "steer").catch((error: unknown) => { notice = error instanceof Error ? error.message : "未能执行命令。"; });
 			return { status: 202 };
 		} catch (error) {
 			return { status: 422, message: error instanceof Error ? error.message : "未能执行命令。" };
@@ -273,9 +411,15 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 			client.request({ type: "get_state" }), client.request({ type: "get_entries", since: cursor }), client.request({ type: "get_session_stats" }),
 		]);
 		if (state.sessionId !== id) throw new Error("Pi 返回了不同的会话 ID。");
-		for (const entry of snapshot.entries) entries.set(entry.id, entry);
+		for (const entry of snapshot.entries) {
+			entries.set(entry.id, entry);
+			if (entry.type !== "message" || (entry.message.role !== "user" && entry.message.role !== "assistant")) continue;
+			const timestamp = entry.message.timestamp ?? Date.parse(entry.timestamp);
+			if (Number.isFinite(timestamp)) lastMessageAt = Math.max(lastMessageAt, timestamp);
+		}
 		cursor = snapshot.entries.at(-1)?.id ?? cursor;
 		name = state.sessionName;
+		sessionFile = state.sessionFile;
 		const nextLeaf = snapshot.leafId ?? "";
 		if (leaf !== nextLeaf) {
 			const branch: SessionEntry[] = [];

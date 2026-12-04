@@ -1,11 +1,17 @@
+import { createTreeView } from "./tree-view.js";
 import { createCommandMenu } from "./command-menu.js";
+import { createCompletionSound } from "./completion-sound.js";
+import { createDeleteView } from "./delete-view.js";
 import { createExtensionsView } from "./extensions-view.js";
 import { createLiveUpdates } from "./live-updates.js";
 import { renderMarkdown } from "./markdown-view.js";
+import { createModelPicker } from "./model-picker.js";
+import { createPromptHistory } from "./prompt-history.js";
 import { createQuestionView } from "./question-view.js";
 import { createQuotaView } from "./quota-view.js";
 import { createRestartView } from "./restart-view.js";
-import { createWorkspaceView, workspaceStateLabel } from "./workspace-view.js";
+import { createShareView } from "./share-view.js";
+import { createWorkspaceView } from "./workspace-view.js";
 
 const status = document.querySelector("#status");
 const messages = document.querySelector("#messages");
@@ -33,8 +39,9 @@ const modelName = document.querySelector("#model-id");
 const modelThinking = document.querySelector("#model-thinking");
 const tools = document.querySelector("#toggle-tools");
 const newSession = document.querySelector("#new-session");
-const historyRail = document.querySelector("#history-rail");
-const historyContent = document.querySelector("#history-content");
+const sessionRail = document.querySelector("#session-rail");
+const sessionContent = document.querySelector("#session-content");
+const sessionCount = document.querySelector("#session-count");
 const closeSessions = document.querySelector("#close-sessions");
 const picker = document.querySelector("#session-picker");
 const sessionSearch = document.querySelector("#session-search");
@@ -42,6 +49,7 @@ const sessionFeedback = document.querySelector("#session-feedback");
 const sessionList = document.querySelector("#sessions");
 const tokenCount = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
 const thinkingLevel = { off: "关", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
+const DEFAULT_EDITOR_KEYBINDINGS = { thinkingLower: "ArrowLeft", thinkingHigher: "ArrowRight" };
 const cost = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
 const mobile = matchMedia("(max-width: 700px)");
@@ -56,6 +64,9 @@ if (!token) {
 const headers = { Authorization: `Bearer ${token}` };
 const updateQuestion = createQuestionView(headers);
 const confirmRestart = createRestartView(headers);
+const confirmShare = createShareView(headers);
+const shareButton = document.querySelector("#share-session");
+const modelPicker = createModelPicker(headers, requestPoll);
 const updateExtensions = createExtensionsView(headers);
 const updateQuota = createQuotaView({
   status: document.querySelector("#codex-quota"),
@@ -67,12 +78,18 @@ window.addEventListener("hashchange", () => {
   if (tokenPattern.test(location.hash.slice(1))) location.reload();
 });
 const rows = [];
+const promptHistory = createPromptHistory(promptInput, () => rows
+  .filter(({ message }) => message.role === "user")
+  .map(({ message }) => message.blocks.filter(({ type }) => type === "text").map(({ text }) => text).join("\n"))
+  .filter((text) => text.trim()));
 const drafts = new Map();
 let sessionId;
+let sessionName;
 let leaf;
 let liveRow;
 let liveText;
 let liveRound;
+let compactionRow;
 let selected;
 let follow = true;
 let canSend = false;
@@ -80,6 +97,7 @@ let canSteer = false;
 let canAbort = false;
 let stopping = false;
 const sending = new Set();
+const changingThinking = new Set();
 const aborting = new Set();
 let pollVersion = 0;
 let pollTimer;
@@ -95,17 +113,26 @@ let listing;
 let sessions = [];
 let historyLoaded = false;
 let sessionListSignature;
+let terminalSession;
+let loadingDeletePreview;
+const seenCompletions = new Map();
+const playCompletion = createCompletionSound();
 const workspace = createWorkspaceView(headers, () => {
+  treeView.close();
+  modelPicker.close();
+  if (workspace.selected && mobile.matches) sessionRail.open = false;
   canSend = canSteer = canAbort = stopping = false;
   updateQuestion(undefined, sessionId);
   updateExtensions(undefined, workspace.enabled);
   activity.hidden = true;
   followUpdates(workspace.selected);
+  renderSessions();
   requestPoll();
   updateControls();
 }, (message) => { error.textContent = message; }, (items) => {
-  if (!connected || switchingHere || listing) return;
+  if (!connected || listing) return;
   if (items) {
+    for (const item of items) playCompletion(item);
     sessions = items;
     if (!historyLoaded || sessionFeedback.dataset.listError) {
       sessionFeedback.textContent = "";
@@ -118,6 +145,33 @@ const workspace = createWorkspaceView(headers, () => {
     sessionFeedback.textContent = "暂时无法读取历史会话。";
   }
 });
+const treeView = createTreeView(headers, endpoint,
+  (id) => sessionId === id && (!workspace.enabled || workspace.selected === id), (draft) => {
+    if (draft !== undefined) {
+      promptHistory.reset();
+      promptInput.value = draft;
+      promptInput.focus({ preventScroll: true });
+    }
+    requestPoll();
+  });
+const confirmDelete = createDeleteView(headers, (target) => target.fromList || (canDelete() && target.id === sessionId && target.leaf === leaf),
+  (id) => {
+    if (sessionId === id) {
+      changeSession(undefined);
+      canSend = false;
+      updateControls();
+    }
+    drafts.delete(id);
+    seenCompletions.delete(id);
+    if (workspace.enabled) workspace.forget(id);
+    else {
+      sessions = sessions.filter((session) => session.id !== id);
+      if (terminalSession?.id === id) terminalSession = undefined;
+      renderSessions();
+    }
+    sessionFeedback.textContent = "";
+    requestPoll();
+  });
 stopRun.addEventListener("click", abortRun);
 stopQuestionRun.addEventListener("click", abortRun);
 
@@ -146,9 +200,7 @@ async function abortRun() {
 }
 document.querySelector("#question-switch").addEventListener("click", () => {
   if (!workspace.enabled || picker.open) return;
-  picker.append(historyContent);
-  sessionSearch.placeholder = "搜索会话";
-  renderSessions();
+  picker.append(sessionContent);
   picker.showModal();
   sessionSearch.focus();
 });
@@ -166,8 +218,9 @@ new ResizeObserver(([{ target }]) => {
   document.documentElement.style.setProperty("--composer-height", `${target.offsetHeight}px`);
 }).observe(composer);
 
-index.open = historyRail.open = !mobile.matches;
-mobile.addEventListener("change", ({ matches }) => { index.open = historyRail.open = !matches; });
+index.open = sessionRail.open = !mobile.matches;
+mobile.addEventListener("change", ({ matches }) => { index.open = sessionRail.open = !matches; });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && connected) requestPoll(); });
 
 function messageLabel(message, round) {
   return message.role === "user" || message.role === "assistant"
@@ -246,7 +299,7 @@ function updateHistory(history) {
     }
     const node = messageRow(message, round);
     rows.push({ message, node, round });
-    messages.insertBefore(node, liveRow ?? null);
+    messages.insertBefore(node, compactionRow ?? liveRow ?? null);
   }
   if (selected && !selected.node.isConnected) selected = undefined;
   if (indexChanged) updateIndex();
@@ -301,7 +354,7 @@ questions.addEventListener("click", (event) => {
   row.node.classList.add("selected");
   if (mobile.matches) {
     index.open = false;
-    document.querySelector("#workspace-rail").open = false;
+    sessionRail.open = false;
   }
   row.node.tabIndex = -1;
   row.node.focus({ preventScroll: true });
@@ -360,10 +413,13 @@ function updateUsage(snapshot) {
 }
 
 function changeSession(next) {
+  treeView.close();
+  modelPicker.close();
   if (sessionId !== undefined) {
-    drafts.set(sessionId, promptInput.value);
+    drafts.set(sessionId, promptHistory.draft());
     updateHistory([]);
     updateLive(undefined);
+    updateCompaction(undefined);
     search.value = "";
     updateIndex();
     error.textContent = "";
@@ -373,8 +429,29 @@ function changeSession(next) {
   leaf = undefined;
   sentAt = undefined;
   lastNotice = undefined;
+  promptHistory.reset();
   promptInput.value = drafts.get(next) ?? "";
   commandMenu.reset();
+}
+
+function updateCompaction(status) {
+  if (!status) {
+    if (!compactionRow) return false;
+    compactionRow.remove();
+    compactionRow = undefined;
+    return true;
+  }
+  const text = status.kind === "running" ? "正在压缩上下文…" : status.message;
+  if (!compactionRow) {
+    compactionRow = messageRow({ id: "compaction-status", role: "note", label: "/compact", blocks: [{ type: "text", text }] });
+    compactionRow.setAttribute("role", "status");
+    messages.insertBefore(compactionRow, liveRow ?? null);
+  } else {
+    const block = compactionRow.lastElementChild;
+    if (block.textContent === text) return false;
+    block.textContent = text;
+  }
+  return true;
 }
 
 function updateLive(message) {
@@ -415,7 +492,53 @@ function updateControls() {
     if (button.textContent !== stopLabel) button.textContent = stopLabel;
   }
   newSession.disabled = workspace.enabled ? !connected || openingWorkspace : !canSend || !canSubmit();
+  shareButton.disabled = !canSend || !canSubmit() || !leaf || rows.length === 0;
+  renderSessions();
+}
 
+function openShare() {
+  if (shareButton.disabled) {
+    error.textContent = "有可分享的对话且当前会话空闲时才能分享。";
+    return false;
+  }
+  commandMenu.close();
+  confirmShare(sessionId, leaf);
+  return true;
+}
+
+shareButton.addEventListener("click", openShare);
+
+function canDelete() {
+  return canSend && canSubmit() && sessionId !== undefined && leaf !== undefined;
+}
+
+function openDelete() {
+  if (!canDelete()) {
+    error.textContent = "请等当前会话空闲后再删除。";
+    return false;
+  }
+  commandMenu.close();
+  confirmDelete({ id: sessionId, leaf, name: sessionName });
+  return true;
+}
+
+async function openRowDelete(id) {
+  if (!workspace.enabled) {
+    if (id === sessionId) openDelete();
+    return;
+  }
+  if (loadingDeletePreview) return;
+  loadingDeletePreview = id;
+  try {
+    const response = await fetch(endpoint("session", id), { headers, signal: AbortSignal.timeout(8000) });
+    const data = await response.json();
+    if (response.ok) confirmDelete({ id, leaf: data.leaf, name: data.name, fromList: true });
+    else sessionFeedback.textContent = data.error || "无法确认会话状态。";
+  } catch {
+    sessionFeedback.textContent = "无法确认会话状态，请稍后重试。";
+  } finally {
+    loadingDeletePreview = undefined;
+  }
 }
 
 function canSubmit() {
@@ -453,9 +576,8 @@ async function refreshState() {
     const query = requested === undefined ? "" : `?${new URLSearchParams({ session: requested, ...(requested === sessionId && leaf !== undefined ? { leaf } : {}) })}`;
     const response = await fetch(`/state${query}`, { headers, signal: AbortSignal.timeout(8000) });
     if (workspace.enabled && requested !== workspace.selected) return 0;
-    if (workspace.enabled && response.status === 404) {
-      workspace.clear();
-      return 0;
+    if (workspace.enabled && requested && response.status === 404) {
+      return await workspace.restore(requested);
     }
     if (response.status === 403 || response.status === 503 || response.status === 409) {
       retry = response.status !== 403;
@@ -481,9 +603,9 @@ async function refreshState() {
       const sessionChanged = sessionId !== state.sessionId;
       if (sessionChanged) {
         changeSession(state.sessionId);
-        renderSessions();
-        if (!workspace.enabled && historyRail.open) void loadLegacyHistory();
+        if (!workspace.enabled && sessionRail.open) void loadLegacyHistory();
       }
+      sessionName = state.name;
       question = state.question;
       controls = state;
       connected = true;
@@ -496,6 +618,20 @@ async function refreshState() {
       const historyChanged = state.history && updateHistory(state.history);
       leaf = state.leaf;
       const liveChanged = updateLive(state.live);
+      const compactionChanged = updateCompaction(state.compaction);
+      playCompletion(state);
+      if (workspace.enabled) {
+        if (!document.hidden && !state.busy && state.completionId && seenCompletions.get(sessionId) !== state.completionId) {
+          seenCompletions.set(sessionId, state.completionId);
+          renderSessions();
+        }
+      } else {
+        const activityState = question ? "waiting" : state.busy ? "running" : "idle";
+        if (sessionChanged || terminalSession?.state !== activityState || terminalSession?.name !== state.name || terminalSession?.modified !== state.modified) {
+          terminalSession = { id: sessionId, name: state.name, state: activityState, modified: state.modified };
+          renderSessions();
+        }
+      }
       const progress = state.stopping ? "正在终止任务" : question ? "等待你的答复"
         : state.waitingForTerminal ? "等待终端确认" : state.switching ? "正在切换会话"
         : state.activity ?? (state.busy ? "Pi 正在工作" : "");
@@ -506,9 +642,9 @@ async function refreshState() {
         const seconds = Math.max(0, Math.floor((Date.now() - state.activitySince) / 1000));
         activityElapsed.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
       }
-      empty.hidden = rows.length > 0 || !!liveRow || state.busy || !!progress;
+      empty.hidden = rows.length > 0 || !!liveRow || !!compactionRow || state.busy || !!progress;
       if (sessionChanged) latest();
-      else if (historyChanged || liveChanged) followLatest();
+      else if (historyChanged || liveChanged || compactionChanged) followLatest();
     }
   } catch {
     connectionStatus = "连接断开；若会话已切换，请重新运行 /web-chat";
@@ -541,6 +677,20 @@ promptInput.addEventListener("keydown", (event) => {
     event.preventDefault();
     return;
   }
+  if (promptHistory.handleKey(event)) {
+    event.preventDefault();
+    commandMenu.close();
+    return;
+  }
+  const { thinkingLower, thinkingHigher } = DEFAULT_EDITOR_KEYBINDINGS;
+  if (!promptInput.value && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+      && (event.key === thinkingLower || event.key === thinkingHigher)) {
+    if (canSend && canSubmit()) {
+      event.preventDefault();
+      if (!event.repeat) void changeThinking(event.key === thinkingLower ? "prev" : "next");
+    }
+    return;
+  }
   if (event.key !== "Enter" || event.shiftKey) return;
   event.preventDefault();
   if (!event.repeat) void submitPrompt();
@@ -553,7 +703,43 @@ composer.addEventListener("submit", (event) => {
 
 async function submitPrompt() {
   const draft = promptInput.value;
-  if (!canSubmit() || !draft.trim()) return;
+  if (draft.trim() === "/hotkeys") {
+    commandMenu.close();
+    promptHistory.reset();
+    promptInput.value = "";
+    error.textContent = "";
+    document.querySelector("#hotkeys-dialog").showModal();
+    return;
+  }
+  if (draft.trim() === "/quit") {
+    window.close();
+    // A browser can refuse to close a tab it did not open by script.
+    setTimeout(() => { if (!window.closed) location.replace("about:blank"); }, 0);
+    return;
+  }
+  if (/^\/delete(?:\s|$)/.test(draft.trim())) {
+    if (draft.trim() !== "/delete") error.textContent = "用法：/delete，只删除当前会话。";
+    else if (openDelete()) promptInput.value = "";
+    return;
+  }
+  if (/^\/tree(?:\s|$)/.test(draft.trim())) {
+    if (draft.trim() !== "/tree") error.textContent = "用法：/tree";
+    else if (!connected || !sessionId || (workspace.enabled && workspace.selected !== sessionId)) {
+      error.textContent = "请先打开一场会话。";
+    } else {
+      commandMenu.close();
+      promptHistory.reset();
+      promptInput.value = "";
+      error.textContent = "";
+      await treeView.open(sessionId);
+    }
+    return;
+  }
+  if (draft.trim() === "/share") {
+    if (openShare()) promptInput.value = "";
+    return;
+  }
+  if (!draft.trim()) return;
   if (isRestartCommand()) {
     commandMenu.close();
     confirmRestart();
@@ -563,10 +749,10 @@ async function submitPrompt() {
   const literalSlash = trimmed.startsWith("//");
   const steer = canSteer;
   if (!literalSlash && trimmed.startsWith("/")) {
-    if (steer) error.textContent = "请等 Pi 空闲后再运行命令；要发送以 / 开头的引导，请用 //。";
-    else await submitCommand(draft, draft);
+    await submitCommand(draft, draft);
     return;
   }
+  if (!canSubmit()) return;
   const target = sessionId;
   sending.add(target);
   updateControls();
@@ -580,7 +766,10 @@ async function submitPrompt() {
       return;
     }
     if (response.status === 202) {
-      if (promptInput.value === draft) promptInput.value = "";
+      if (promptInput.value === draft) {
+        promptHistory.reset();
+        promptInput.value = "";
+      }
       if (steer) {
         const { disposition } = await response.json().catch(() => ({}));
         if (target !== sessionId) return;
@@ -612,41 +801,68 @@ async function openWorkspace(id) {
   finally { openingWorkspace = false; updateControls(); }
 }
 
+async function changeThinking(direction) {
+  const target = sessionId;
+  if (changingThinking.has(target)) return;
+  changingThinking.add(target);
+  try {
+    const response = await fetch(endpoint("command", target), {
+      method: "POST", headers, body: `/thinking ${direction}`, signal: AbortSignal.timeout(5000),
+    });
+    if (target !== sessionId || (workspace.enabled && workspace.selected !== target)) return;
+    if (response.ok) requestPoll();
+    else if (response.status !== 409) error.textContent = "未能调整思考等级。";
+  } catch {
+    if (target === sessionId && (!workspace.enabled || workspace.selected === target)) {
+      error.textContent = "无法确认思考等级是否已调整。";
+    }
+  } finally {
+    changingThinking.delete(target);
+  }
+}
+
 async function submitCommand(text, draft) {
-  if (!canSend || !canSubmit()) return;
+  if (!connected || switchingHere || sending.has(sessionId) || (workspace.enabled && workspace.selected !== sessionId)) return;
   if (workspace.enabled && text.trim() === "/new") {
-    await openWorkspace();
-    if (promptInput.value === draft) promptInput.value = "";
+    if (await openWorkspace() && promptInput.value === draft) promptInput.value = "";
     return;
   }
   const target = sessionId;
+  if (target === undefined) return;
   sending.add(target);
   updateControls();
   commandMenu.close();
   error.textContent = "正在执行命令…";
-  let action;
+  let result;
   try {
     const response = await fetch(endpoint("command", target), { method: "POST", headers, body: text });
-    const result = response.headers.get("Content-Type")?.startsWith("application/json") ? await response.json() : {};
+    const data = response.headers.get("Content-Type")?.startsWith("application/json") ? await response.json() : {};
+    if (response.ok) result = data;
     if (response.ok && draft !== undefined) {
-      if (target === sessionId && promptInput.value === draft) promptInput.value = "";
+      if (target === sessionId && promptInput.value === draft) {
+        promptHistory.reset();
+        promptInput.value = "";
+      }
       if (target !== sessionId && drafts.get(target) === draft) drafts.delete(target);
     }
-    if (response.ok && target === sessionId) sentAt = pollVersion;
-    if (target === sessionId) error.textContent = result.message ?? (response.ok ? "" : "未能执行命令，请检查连接。");
-    action = result.action;
+    if (response.ok && target === sessionId && data.action !== "models") {
+      sentAt = pollVersion;
+      requestPoll();
+    }
+    if (target === sessionId) error.textContent = data.message ?? (response.ok ? "" : "未能执行命令，请检查连接。");
   } catch {
     if (target === sessionId) error.textContent = "无法确认命令是否成功，请检查连接。";
   } finally {
     sending.delete(target);
     updateControls();
   }
-  if (target !== sessionId) return;
-  if (action === "sessions") {
-    historyRail.open = true;
+  if (target !== sessionId || (workspace.enabled && workspace.selected !== target)) return;
+  if (result?.action === "models") modelPicker.open(target, result);
+  if (result?.action === "sessions") {
+    sessionRail.open = true;
     sessionSearch.focus();
   }
-  if (action === "usage") {
+  if (result?.action === "usage") {
     usageHeading.scrollIntoView({ block: "nearest" });
     usageHeading.focus({ preventScroll: true });
   }
@@ -659,51 +875,94 @@ function endpoint(action, target) {
 function renderSessions() {
   const filter = sessionSearch.value.trim().toLocaleLowerCase();
   const list = document.createDocumentFragment();
-  const inPicker = historyContent.parentElement === picker;
-  const visible = sessions.filter((session) => (!workspace.enabled || inPicker || session.state === "history")
-    && session.name.toLocaleLowerCase().includes(filter));
-  const signature = JSON.stringify([visible, sessionId, switchingHere, inPicker, !!filter, historyLoaded]);
+  const currentId = workspace.enabled ? workspace.selected : sessionId;
+  let items = sessions;
+  if (!workspace.enabled && terminalSession) {
+    items = sessions.some(({ id }) => id === terminalSession.id)
+      ? sessions.map((item) => item.id === terminalSession.id
+        ? { ...item, state: terminalSession.state, modified: terminalSession.modified ?? item.modified } : item)
+      : [...sessions, terminalSession];
+    items.sort((a, b) => (b.modified ?? "").localeCompare(a.modified ?? ""));
+  }
+  const visible = items.filter(({ name }) => name.toLocaleLowerCase().includes(filter)).map((item) => ({
+    ...item, badge: item.state === "waiting" || item.state === "running" ? item.state
+      : item.completionId && item.completionId !== seenCompletions.get(item.id) ? "finished" : undefined,
+  }));
+  const currentDeletable = canDelete();
+  const listDeletable = connected && workspace.enabled && !switchingHere;
+  const signature = JSON.stringify([visible, items.length, currentId, switchingHere, currentDeletable,
+    listDeletable, !!filter, historyLoaded]);
   if (sessionListSignature === signature) return;
   sessionListSignature = signature;
-  let group;
+  sessionCount.textContent = String(items.length);
+  const focused = sessionList.contains(document.activeElement) ? document.activeElement : undefined;
+  let restoreFocus;
   for (const session of visible) {
-    const nextGroup = session.state === "history" ? "历史会话" : "活跃会话";
-    if (inPicker && group !== nextGroup) {
-      const heading = document.createElement("h3");
-      heading.className = "session-group";
-      heading.textContent = nextGroup;
-      list.append(heading);
-      group = nextGroup;
-    }
-    const current = session.id === sessionId;
+    const row = document.createElement("div");
+    row.className = "session-row";
     const button = document.createElement("button");
     button.className = "session-option";
     button.type = "button";
     button.dataset.session = session.id;
-    button.disabled = current || switchingHere;
+    button.disabled = switchingHere;
+    if (session.id === currentId) button.setAttribute("aria-current", "true");
+    const summary = document.createElement("span");
+    summary.className = "session-summary";
     const name = document.createElement("span");
-    name.textContent = session.name;
-    const detail = document.createElement("small");
-    const metadata = session.modified
-      ? `${date.format(new Date(session.modified))} · ${session.messageCount} 条消息`
-      : workspaceStateLabel(session.state);
-    detail.textContent = `${metadata}${current ? " · 当前会话" : ""}`;
-    button.append(name, detail);
-    list.append(button);
+    name.className = "session-name";
+    name.textContent = name.title = session.name;
+    if (session.badge === "running") {
+      const title = document.createElement("span");
+      title.className = "session-title";
+      const indicator = document.createElement("span");
+      indicator.className = "session-working";
+      const description = document.createElement("span");
+      description.className = "sr-only";
+      description.textContent = "工作中";
+      title.append(name, indicator, description);
+      summary.append(title);
+    } else summary.append(name);
+    if (session.modified) {
+      const detail = document.createElement("small");
+      detail.className = "session-meta";
+      detail.append(date.format(new Date(session.modified)));
+      if (session.messageCount !== undefined) detail.append(` · ${session.messageCount} 条消息`);
+      summary.append(detail);
+    }
+    button.append(summary);
+    if (session.badge && session.badge !== "running") {
+      const badge = document.createElement("span");
+      badge.className = "session-badge";
+      badge.dataset.state = session.badge;
+      badge.textContent = session.badge === "waiting" ? "待回答" : "已结束";
+      button.append(badge);
+    }
+    const remove = document.querySelector("#session-delete-button").content.firstElementChild.cloneNode(true);
+    remove.dataset.deleteSession = session.id;
+    remove.setAttribute("aria-label", `删除会话：${session.name}`);
+    const busy = session.badge === "running" || session.badge === "waiting";
+    const selected = session.id === currentId;
+    remove.disabled = busy || (selected ? !currentDeletable : !listDeletable);
+    remove.title = busy ? "会话空闲后可删除" : !workspace.enabled && !selected ? "终端联动模式只能删除当前会话" : "删除会话";
+    if (focused?.dataset.session === session.id) restoreFocus = button;
+    if (focused?.dataset.deleteSession === session.id) restoreFocus = remove.disabled ? button : remove;
+    row.append(button, remove);
+    list.append(row);
   }
   if (!list.childElementCount && historyLoaded) {
     const hint = document.createElement("small");
-    hint.textContent = filter ? "没有匹配的会话" : "没有已保存的会话";
+    hint.textContent = filter ? "没有匹配的会话" : "暂无会话，点击＋新建。";
     list.append(hint);
   }
   sessionList.replaceChildren(list);
+  if (focused && !switchingHere) (restoreFocus ?? sessionSearch).focus({ preventScroll: true });
 }
 
 async function loadLegacyHistory() {
   listing?.abort();
   const request = new AbortController();
   listing = request;
-  sessionFeedback.textContent = "正在读取会话…";
+  sessionFeedback.textContent = "";
   try {
     const response = await fetch("/sessions", {
       headers, signal: AbortSignal.any([request.signal, AbortSignal.timeout(17_000)]),
@@ -722,32 +981,34 @@ async function loadLegacyHistory() {
     sessionFeedback.textContent = "未能读取历史会话，请折叠后重新展开。";
   }
 }
-historyRail.addEventListener("toggle", () => {
-  if (historyRail.open && !workspace.enabled && connected) void loadLegacyHistory();
+sessionRail.addEventListener("toggle", () => {
+  if (sessionRail.open && !workspace.enabled && connected) void loadLegacyHistory();
 });
 closeSessions.addEventListener("click", () => picker.close());
-picker.addEventListener("close", () => {
-  historyRail.append(historyContent);
-  sessionSearch.placeholder = "搜索历史会话";
-  renderSessions();
-});
+picker.addEventListener("close", () => sessionRail.append(sessionContent));
 picker.addEventListener("cancel", (event) => { if (switchingHere) event.preventDefault(); });
 sessionSearch.addEventListener("input", renderSessions);
 sessionList.addEventListener("click", async (event) => {
+  const remove = event.target.closest("button[data-delete-session]");
+  if (remove) {
+    if (!remove.disabled) await openRowDelete(remove.dataset.deleteSession);
+    return;
+  }
   const option = event.target.closest("button[data-session]");
   if (!option || option.disabled || switchingHere) return;
+  const requested = option.dataset.session;
+  if (requested === (workspace.enabled ? workspace.selected : sessionId)) return;
   switchingHere = true;
   closeSessions.disabled = true;
   updateControls();
   renderSessions();
-  sessionFeedback.textContent = workspace.enabled ? "正在打开会话…" : "正在切换。如果 Pi 要求确认，请看终端。";
-  const requested = option.dataset.session;
+  sessionFeedback.textContent = "";
   try {
     if (workspace.enabled) {
       if (await openWorkspace(requested)) {
         sessionFeedback.textContent = "";
         if (picker.open) picker.close();
-        if (mobile.matches) historyRail.open = false;
+        if (mobile.matches) sessionRail.open = false;
       } else sessionFeedback.textContent = error.textContent;
       return;
     }
@@ -755,7 +1016,7 @@ sessionList.addEventListener("click", async (event) => {
     if (response.status === 204) {
       if (sessionId !== requested) canSend = false;
       sessionFeedback.textContent = "";
-      if (mobile.matches) historyRail.open = false;
+      if (mobile.matches) sessionRail.open = false;
     } else {
       sessionFeedback.textContent = response.status === 409 ? "Pi 正忙或会话已切换，请稍后再试。"
         : response.status === 404 ? "会话已不存在，请重新打开列表。"

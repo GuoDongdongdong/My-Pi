@@ -11,6 +11,7 @@
   <header class="topbar">
     <div class="top-row">
       <div class="top-actions" role="group" aria-label="会话操作">
+        <button id="share-session" class="quiet" type="button" disabled>分享</button>
         <details id="extensions-panel" hidden>
           <summary class="quiet disclosure">扩展</summary>
           <section class="extensions-popover" aria-label="当前会话已加载的扩展">
@@ -24,26 +25,18 @@
   </header>
   <div class="layout">
     <aside class="rail" aria-label="会话导航">
-      <div class="session-rail">
-        <span id="terminal-session-heading">会话</span>
-        <details id="workspace-rail" hidden open>
-          <summary class="disclosure">活跃会话 <span id="workspace-count">0</span></summary>
-          <nav id="active-sessions" aria-label="活跃会话"></nav>
-          <p id="workspace-feedback" role="status"></p>
-        </details>
-        <button id="new-session" class="quiet" type="button" aria-label="新建会话" title="新建会话" disabled>
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
-        </button>
-      </div>
-      <details id="history-rail" open>
-        <summary class="disclosure">历史会话</summary>
-        <div id="history-content">
+      <details id="session-rail" open>
+        <summary class="disclosure">会话 <span id="session-count">0</span></summary>
+        <div id="session-content">
           <label for="session-search" class="sr-only">搜索会话</label>
-          <input id="session-search" type="search" placeholder="搜索历史会话">
-          <p id="session-feedback" role="status">等待连接</p>
+          <input id="session-search" type="search" placeholder="搜索会话">
+          <p id="session-feedback" role="status"></p>
           <nav id="sessions" aria-label="会话列表"></nav>
         </div>
       </details>
+      <button id="new-session" class="quiet" type="button" aria-label="新建会话" title="新建会话" disabled>
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg>
+      </button>
     </aside>
     <main class="conversation">
       <section id="empty" aria-labelledby="empty-title">
@@ -121,9 +114,95 @@
     <p id="restart-details">只有所有会话都空闲时才会重启。已保存的对话和浏览器授权会保留；空白会话和当前页面未发送的草稿不会保留。</p>
     <p id="restart-feedback" role="status"></p>
     <form class="question-actions">
-      <button id="cancel-restart" class="quiet" type="button" autofocus>取消</button>
-      <button id="confirm-restart" class="primary" type="submit">重启工作台</button>
+      <button id="cancel-restart" class="quiet" type="button">取消</button>
+      <button id="confirm-restart" class="primary" type="submit" autofocus>重启工作台</button>
     </form>
+  </dialog>
+  <template id="session-delete-button">
+    <button class="session-delete" type="button">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13M7 5.5V3.25h6V5.5M5 5.5l.8 11.25h8.4L15 5.5M8.25 8.5v5.25m3.5-5.25v5.25"/></svg>
+    </button>
+  </template>
+  <dialog id="tree-dialog" aria-labelledby="tree-title" aria-describedby="tree-help">
+    <div class="picker-header">
+      <h2 id="tree-title">会话分支</h2>
+      <button id="close-tree" class="quiet" type="button" autofocus>关闭</button>
+    </div>
+    <p id="tree-help">选择回复可从该处继续，选择提问可修改后重发。原分支会保留，切换需等会话空闲。</p>
+    <p id="tree-feedback" role="status"></p>
+    <ul id="tree-options" aria-label="分支消息"></ul>
+    <section id="tree-summary" aria-labelledby="tree-summary-title" hidden>
+      <h3 id="tree-summary-title">总结要离开的分支？</h3>
+      <p>总结会作为上下文带到新分支，不会删除原分支。</p>
+      <div id="tree-summary-actions" class="question-actions">
+        <button type="button" id="tree-summary-none">无总结</button>
+        <button type="button" id="tree-summary-default">总结</button>
+        <button type="button" id="tree-summary-custom">自定义总结指令</button>
+      </div>
+      <form id="tree-summary-form" hidden>
+        <label for="tree-summary-instructions">告诉 Pi 总结时要关注什么</label>
+        <textarea id="tree-summary-instructions" rows="4" maxlength="8000" required></textarea>
+        <button type="submit" class="primary">按指令总结</button>
+      </form>
+      <button type="button" class="quiet" id="tree-summary-back">返回</button>
+    </section>
+  </dialog>
+  <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-details">
+    <div class="picker-header"><h2 id="delete-title">永久删除此会话？</h2></div>
+    <p id="delete-details">「<strong id="delete-name"></strong>」的本地会话记录将被删除，无法撤销。已上传的分享不会被删除。</p>
+    <p id="delete-feedback" role="status"></p>
+    <form class="question-actions">
+      <button id="cancel-delete" class="quiet" type="button" autofocus>取消</button>
+      <button id="confirm-delete" class="destructive" type="submit">永久删除</button>
+    </form>
+  </dialog>
+  <dialog id="share-dialog" aria-labelledby="share-title" aria-describedby="share-details">
+    <div class="picker-header"><h2 id="share-title">分享当前会话？</h2></div>
+    <p id="share-details">确认后会把当前分支上传到 Pi 设置的 Radius 或 GitHub Gist。分享内容可能包含提问、回复、附件、工具输入与输出及系统提示。Gist 链接持有者可查看；Radius 链接按组织权限访问。请先确认内容不含敏感信息。</p>
+    <div id="share-result" hidden>
+      <label for="share-url">分享链接</label>
+      <input type="url" id="share-url" readonly>
+      <div class="share-actions">
+        <button id="copy-share-link" type="button" class="quiet">复制链接</button>
+        <a id="open-share-link" target="_blank" rel="noopener noreferrer">打开链接</a>
+        <a id="open-share-gist" target="_blank" rel="noopener noreferrer" hidden>打开原始 Gist</a>
+      </div>
+    </div>
+    <p id="share-feedback" role="status"></p>
+    <form class="question-actions">
+      <button id="cancel-share" class="quiet" type="button" autofocus>取消</button>
+      <button id="confirm-share" class="primary" type="submit">上传并生成链接</button>
+    </form>
+  </dialog>
+  <dialog id="hotkeys-dialog" aria-labelledby="hotkeys-title">
+    <div class="picker-header">
+      <h2 id="hotkeys-title">网页快捷键</h2>
+      <form method="dialog"><button class="quiet" type="submit" autofocus>关闭</button></form>
+    </div>
+    <h3>对话输入</h3>
+    <dl>
+      <dt><kbd>Enter</kbd></dt><dd>发送消息；Pi 工作时发送补充指示。</dd>
+      <dt><kbd>Shift</kbd> + <kbd>Enter</kbd></dt><dd>换行。</dd>
+      <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>光标位于输入框开头时，按 ↑ 回看本会话的历史提问；按 ↓ 回到较新的提问或原草稿。</dd>
+      <dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>会话空闲且输入框为空时，循环切换思考等级。</dd>
+    </dl>
+    <h3>命令与弹窗</h3>
+    <dl>
+      <dt><kbd>/</kbd></dt><dd>打开斜杠命令建议。用 <kbd>//</kbd> 开头可发送普通文字。</dd>
+      <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>在命令建议中选择命令。</dd>
+      <dt><kbd>Tab</kbd> / <kbd>Enter</kbd></dt><dd>补全建议中的命令；Enter 仅在已选中建议时补全。</dd>
+      <dt><kbd>Esc</kbd></dt><dd>关闭命令建议、快捷键弹窗或扩展面板，不会终止任务。</dd>
+    </dl>
+  </dialog>
+  <dialog id="model-picker" aria-labelledby="model-heading">
+    <div class="picker-header">
+      <h2 id="model-heading">选择模型</h2>
+      <button id="close-models" class="quiet" type="button">关闭</button>
+    </div>
+    <label for="model-search" class="sr-only">搜索模型</label>
+    <input id="model-search" type="search" placeholder="搜索模型名称或提供商" autofocus>
+    <p id="model-feedback" role="status"></p>
+    <div id="model-options" aria-label="可用模型"></div>
   </dialog>
   <dialog id="session-picker" aria-labelledby="session-heading">
     <div class="picker-header">

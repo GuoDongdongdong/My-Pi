@@ -1,11 +1,16 @@
-import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { type ExtensionAPI, type ExtensionCommandContext, SessionManager } from "@earendil-works/pi-coding-agent";
 import { createCodexQuotaReader } from "./codex-quota.ts";
+import { createCompactionTask } from "./compaction.ts";
+import { deleteConflict, unlinkSessionFile } from "./delete-session.ts";
 import { pairBrowser, readPairingToken } from "./pairing.ts";
 import { createQuestionBridge } from "./questions.ts";
 import { type ChatServer, startServer } from "./server.ts";
+import { describeTree, switchTree } from "./session-tree.ts";
+import { shareCurrentBranch } from "./share.ts";
 import { runCommand, webCommands } from "./slash-commands.ts";
 import { displayBranch, displayReply } from "./transcript.ts";
 import { createUpdates } from "./updates.ts";
@@ -29,11 +34,15 @@ export default function webChat(pi: ExtensionAPI) {
 	let live: Extract<AgentMessage, { role: "assistant" }> | undefined;
 	let waitingForTerminal = false;
 	let switching = false;
+	let sharing = false;
+	let completion: { completionId: string; completedAt: number } | undefined;
+	let lastMessageAt: number | undefined;
 	const questions = createQuestionBridge(pi);
 	const updates = createUpdates();
+	const compaction = createCompactionTask(updates.notify);
 	const activeTools = new Map<string, string>();
 
-	pi.on("agent_start", () => updates.notify());
+	pi.on("agent_start", () => { compaction.clearResult(); updates.notify(); });
 	pi.on("tool_execution_start", ({ toolCallId, toolName }) => {
 		activeTools.set(toolCallId, toolName);
 		updates.notify();
@@ -51,9 +60,16 @@ export default function webChat(pi: ExtensionAPI) {
 	});
 	pi.on("message_end", ({ message }) => {
 		if (message.role === "assistant") live = undefined;
+		if (message.role === "assistant" || message.role === "user") {
+			lastMessageAt = Math.max(lastMessageAt ?? 0, message.timestamp);
+		}
 		updates.notify();
 	});
-	pi.on("agent_settled", () => {
+	pi.on("agent_settled", ({ aborted }) => {
+		if (active && !aborted) {
+			const completedAt = Date.now();
+			completion = { completionId: randomUUID(), completedAt };
+		}
 		live = undefined;
 		activeTools.clear();
 		updates.notify();
@@ -114,10 +130,13 @@ export default function webChat(pi: ExtensionAPI) {
 			}
 			const server = active ?? await start(ctx, await pairBrowser());
 			if (!server) return;
-			const opener = process.platform === "darwin" ? "open" : process.platform === "linux" ? "xdg-open" : undefined;
+			const windows = process.platform === "win32" ? process.env.SystemRoot : undefined;
+			const opener = windows ? join(windows, "System32", "rundll32.exe")
+				: process.platform === "darwin" ? "open" : process.platform === "linux" ? "xdg-open" : undefined;
 			if (opener && mode !== "link") {
 				try {
-					if ((await pi.exec(opener, [server.url], { timeout: 3000 })).code === 0) return;
+					const args = windows ? ["url.dll,FileProtocolHandler", server.url] : [server.url];
+					if ((await pi.exec(opener, args, { timeout: 3000 })).code === 0) return;
 				} catch {
 					// Fall back to the link when the system opener is unavailable.
 				}
@@ -162,6 +181,7 @@ export default function webChat(pi: ExtensionAPI) {
 
 	function bind(server: ChatServer, ctx: ExtensionCommandContext) {
 		active = server;
+		compaction.clearResult();
 		const { sessionManager, cwd } = ctx;
 		const sessionId = sessionManager.getSessionId();
 		const dir = sessionManager.getSessionDir();
@@ -174,10 +194,13 @@ export default function webChat(pi: ExtensionAPI) {
 				const tool = [...activeTools.values()].at(-1);
 				return {
 					sessionId,
+					...completion,
+					modified: lastMessageAt ? new Date(lastMessageAt).toISOString() : undefined,
 					leaf,
 					name: sessionManager.getSessionName() || "Pi 网页会话",
-					busy: !ctx.isIdle(),
-					activity: tool ? `正在运行工具：${tool}` : !ctx.isIdle() ? "正在等待 Pi 输出…" : undefined,
+					busy: sharing || compaction.running || !ctx.isIdle(),
+					compaction: compaction.status,
+					activity: sharing ? "正在分享会话" : compaction.running ? "正在压缩上下文" : tool ? `正在运行工具：${tool}` : !ctx.isIdle() ? "正在等待 Pi 输出…" : undefined,
 					waitingForTerminal,
 					question: questions.getQuestion(),
 					switching,
@@ -195,8 +218,21 @@ export default function webChat(pi: ExtensionAPI) {
 					messageCount,
 				}));
 			},
+			tree: () => describeTree(sessionManager.getEntries(), sessionManager.getLeafId() ?? ""),
+			async switchTree(navigation) {
+				if (sharing || compaction.running || switching || waitingForTerminal) {
+					return { kind: "conflict", message: "请等当前会话空闲后再切换分支。" };
+				}
+				switching = true;
+				try {
+					return await switchTree(ctx, navigation);
+				} finally {
+					switching = false;
+					updates.notify();
+				}
+			},
 			async switchSession(id) {
-				if (switching || !ctx.isIdle() || waitingForTerminal || runtime[handoffKey]) return 409;
+				if (sharing || compaction.running || switching || !ctx.isIdle() || waitingForTerminal || runtime[handoffKey]) return 409;
 				if (id === sessionId) return 204;
 				const path = SessionManager.findById(cwd, id, dir);
 				if (!path) return 404;
@@ -204,20 +240,47 @@ export default function webChat(pi: ExtensionAPI) {
 			},
 			answerQuestion: questions.respond,
 			codexQuota: createCodexQuotaReader(ctx.modelRegistry),
+			async share(leaf) {
+				if (sharing || compaction.running || switching || waitingForTerminal || runtime[handoffKey]) {
+					return { kind: "conflict", message: "请等当前会话空闲后再分享。" };
+				}
+				sharing = true;
+				updates.notify();
+				try {
+					return await shareCurrentBranch(pi, ctx, leaf);
+				} finally {
+					sharing = false;
+					updates.notify();
+				}
+			},
+			async deleteSession(expectedLeaf) {
+				if (sharing || compaction.running || switching || !ctx.isIdle() || ctx.hasPendingMessages()
+					|| waitingForTerminal || runtime[handoffKey] || (sessionManager.getLeafId() ?? "") !== expectedLeaf) return deleteConflict;
+				const file = sessionManager.getSessionFile();
+				// Detach the terminal before removing the file it was writing to.
+				const status = await replaceSession(server, ctx, { reason: "new" });
+				if (status !== 204) return { status, error: "无法离开当前会话，未删除。" };
+				return unlinkSessionFile(file);
+			},
 			listCommands: () => webCommands(pi.getCommands()),
 			command(input) {
-				if (switching || !ctx.isIdle() || waitingForTerminal || runtime[handoffKey]) {
-					return Promise.resolve({ status: 409, message: "请等 Pi 空闲后再运行命令。" });
+				if (sharing || switching || waitingForTerminal || runtime[handoffKey]) {
+					return Promise.resolve({ status: 409, message: "请等当前操作结束后再运行此命令。" });
 				}
 				return runCommand(input, pi, ctx, async () => {
 					const status = await replaceSession(server, ctx, { reason: "new" });
 					return status === 204
 						? { status: 200, message: "已新建会话。" }
 						: { status, message: "未能新建会话，当前会话未更改或连接已关闭。" };
+				}, (customInstructions) => {
+					if (compaction.running) return { status: 409, message: "会话已在压缩。" };
+					return compaction.start(() => new Promise((resolve, reject) => {
+						ctx.compact({ customInstructions, onComplete: resolve, onError: reject });
+					}));
 				});
 			},
 			submit(prompt) {
-				if (switching || !ctx.isIdle() || waitingForTerminal) return false;
+				if (sharing || compaction.running || switching || !ctx.isIdle() || waitingForTerminal) return false;
 				pi.sendUserMessage(prompt);
 				return true;
 			},

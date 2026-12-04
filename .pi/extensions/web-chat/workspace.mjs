@@ -1,10 +1,11 @@
 import { spawn, execFile } from "node:child_process";
 import { access, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { findPi, openPairingLink, piInvocation } from "./launcher-platform.mjs";
 
 const run = promisify(execFile);
 const origin = "http://localhost:3142";
@@ -30,7 +31,7 @@ async function startFromApp() {
   process.stdin.once("end", close);
   process.stdin.resume();
   try {
-    await takeOverLoginService(lifetime.signal);
+    if (platform() === "darwin") await takeOverLoginService(lifetime.signal);
     if (!lifetime.signal.aborted) await start(lifetime.signal);
   } catch (error) {
     if (!lifetime.signal.aborted) {
@@ -90,8 +91,9 @@ async function start(signal) {
 }
 
 async function runHost(executable, host, signal) {
-  const child = spawn(executable, ["--mode", "rpc", "--no-session", "-e", host], {
-    env: { ...process.env, PI_WEB_WORKSPACE: "1" }, stdio: ["pipe", "pipe", "inherit"],
+  const [command, args] = piInvocation(executable);
+  const child = spawn(command, [...args, "--mode", "rpc", "--no-session", "-e", host], {
+    env: { ...process.env, PI_WEB_WORKSPACE: "1" }, stdio: ["pipe", "pipe", "inherit"], windowsHide: true,
   });
   const shutdown = () => child.stdin.end();
   // Closing the app's lifetime pipe, including on app failure, shuts Pi down.
@@ -137,14 +139,6 @@ async function runHost(executable, host, signal) {
   return false;
 }
 
-async function findPi() {
-  for (const dir of (process.env.PATH ?? "").split(delimiter).filter(Boolean)) {
-    const file = resolve(dir, "pi");
-    try { await access(file, 1); return file; } catch { /* Search the rest of PATH. */ }
-  }
-  throw new Error("找不到 pi，请先安装 Node 版 Pi 并将 pi 加入 PATH。");
-}
-
 async function configureLaunchAgent(mode) {
   if (platform() !== "darwin" || !process.getuid) throw new Error("登录启动仅适用于 macOS；其他系统可以用 start 启动。");
   const domain = `gui/${process.getuid()}`;
@@ -180,7 +174,7 @@ async function configureLaunchAgent(mode) {
 }
 
 async function pairRunning() {
-  const agentDir = process.env.PI_CODING_AGENT_DIR?.replace(/^~\//, `${homedir()}/`);
+  const agentDir = process.env.PI_CODING_AGENT_DIR?.replace(/^~[\\/]/, `${homedir()}/`);
   const file = join(agentDir ?? join(homedir(), ".pi", "agent"), "web-workspace-token");
   for (let attempt = 0; attempt < 40; attempt++) {
     try {
@@ -190,7 +184,8 @@ async function pairRunning() {
         if (response.ok && (await response.json()).workspace) {
           // Browser pairing is needed once for this localhost origin. Never log it from the background process.
           const link = `${origin}/#${token}`;
-          if (platform() === "darwin") await run("open", [link]);
+          const opener = openPairingLink(link);
+          if (opener) await opener;
           else console.log(`配对链接（请勿分享）：${link}`);
           return;
         }

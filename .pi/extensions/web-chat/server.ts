@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { CodexQuota } from "./codex-quota.ts";
+import type { DeletePreview, DeleteResult } from "./delete-session.ts";
+import { type describeTree, parseTreeNavigation, type TreeNavigation, type TreeResult } from "./session-tree.ts";
+import type { ShareResult } from "./share.ts";
 import type { CommandResult, WebCommand } from "./slash-commands.ts";
 
 const defaultPort = 3141;
@@ -17,6 +20,10 @@ export type ChatRoutes = {
 	abort?: () => Promise<boolean>;
 	steer?: (prompt: string) => Promise<"queued" | "handled" | "busy">;
 	codexQuota: () => Promise<CodexQuota>;
+	tree: () => ReturnType<typeof describeTree> | Promise<ReturnType<typeof describeTree>>;
+	switchTree: (navigation: TreeNavigation) => Promise<TreeResult>;
+	share: (leaf: string) => Promise<ShareResult>;
+	deleteSession?: (leaf: string) => Promise<DeleteResult>;
 	listExtensions?: () => Promise<{ paths: string[]; complete: boolean }>;
 	listCommands: () => WebCommand[] | Promise<WebCommand[]>;
 	command: (input: string) => Promise<CommandResult>;
@@ -26,8 +33,10 @@ export type ChatRoutes = {
 export type WorkspaceRoutes = {
 	get: (id: string) => ChatRoutes | undefined;
 	list: () => Promise<object[]>;
-	open: (id?: string) => Promise<{ id: string }>;
+	open: (id?: string) => Promise<{ id: string } | undefined>;
 	stop: (id: string) => Promise<204 | 404 | 409>;
+	previewDelete: (id: string) => Promise<DeletePreview>;
+	deleteSession: (id: string, leaf: string) => Promise<DeleteResult>;
 	restart: () => (() => void) | undefined;
 };
 
@@ -46,10 +55,16 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 				["/markdown-view.js", "markdown-view.js", "text/javascript"],
 				["/marked.mjs", "vendor/marked.mjs", "text/javascript"],
 				["/command-menu.js", "command-menu.js", "text/javascript"],
+				["/completion-sound.js", "completion-sound.js", "text/javascript"],
+				["/model-picker.js", "model-picker.js", "text/javascript"],
+				["/prompt-history.js", "prompt-history.js", "text/javascript"],
 				["/quota-view.js", "quota-view.js", "text/javascript"],
 				["/question-view.js", "question-view.js", "text/javascript"],
 				["/workspace-view.js", "workspace-view.js", "text/javascript"],
 				["/restart-view.js", "restart-view.js", "text/javascript"],
+				["/share-view.js", "share-view.js", "text/javascript"],
+				["/delete-view.js", "delete-view.js", "text/javascript"],
+				["/tree-view.js", "tree-view.js", "text/javascript"],
 				["/view.css", "view.css", "text/css"],
 			].map(async ([path, file, type]) => [path, { body: await readFile(new URL(file, import.meta.url)), type }] as const),
 		),
@@ -106,6 +121,9 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 			res.once("close", restart);
 			return json(res, { instance }, 202);
 		}
+		if (restarting && req.method === "GET" && url.pathname === "/state" && url.searchParams.has("session")) {
+			return res.writeHead(503).end();
+		}
 		const write = workspace && (req.method === "POST" || req.method === "DELETE");
 		if (!write) return sessionRoute(req, res, url);
 		if (req.headers.origin !== origin) return res.writeHead(403).end();
@@ -127,10 +145,25 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 			}
 			if (req.method === "DELETE") return res.writeHead(id ? await workspace.stop(id) : 400).end();
 			try {
-				return json(res, await workspace.open(id ?? undefined));
+				const opened = await workspace.open(id ?? undefined);
+				return opened ? json(res, opened) : json(res, { error: "当前项目没有这个历史会话。" }, 404);
 			} catch (error) {
 				return json(res, { error: error instanceof Error ? error.message : "无法打开会话。" }, 422);
 			}
+		}
+		if (workspace && req.method === "GET" && url.pathname === "/session") {
+			if (!id) return res.writeHead(400).end();
+			const result = await workspace.previewDelete(id);
+			return result.status === 200 ? json(res, { name: result.name, leaf: result.leaf }) : json(res, { error: result.error }, result.status);
+		}
+		if (req.method === "DELETE" && url.pathname === "/session") {
+			if (req.headers.origin !== origin) return res.writeHead(403).end();
+			const leaf = url.searchParams.get("leaf");
+			if (!id || leaf === null) return res.writeHead(400).end();
+			if (!workspace && id !== routes?.sessionId) return res.writeHead(409).end();
+			const result = workspace ? await workspace.deleteSession(id, leaf) : await routes?.deleteSession?.(leaf);
+			if (!result) return res.writeHead(404).end();
+			return result.status === 204 ? res.writeHead(204).end() : json(res, { error: result.error }, result.status);
 		}
 		const current = workspace ? (id ? workspace.get(id) : undefined) : routes;
 		if (!current) {
@@ -172,12 +205,17 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 				const result = await current.listExtensions();
 				return isCurrent() ? json(res, result) : res.writeHead(409).end();
 			}
+			if (url.pathname === "/tree") {
+				if (!matchingSession) return res.writeHead(409).end();
+				const result = await current.tree();
+				return isCurrent() ? json(res, result) : res.writeHead(409).end();
+			}
 			if (url.pathname === "/commands") {
 				return matchingSession ? json(res, await current.listCommands()) : res.writeHead(409).end();
 			}
 			return res.writeHead(404).end();
 		}
-		if (req.method !== "POST" || !["/prompt", "/steer", "/switch", "/command", "/answer-question", "/abort"].includes(url.pathname)) {
+		if (req.method !== "POST" || !["/prompt", "/steer", "/switch", "/command", "/answer-question", "/abort", "/share", "/tree"].includes(url.pathname)) {
 			return res.writeHead(405).end();
 		}
 		if (req.headers.origin !== origin) return res.writeHead(403).end();
@@ -198,7 +236,19 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 		if (!isCurrent()) return res.writeHead(409).end();
 		if (url.pathname === "/answer-question") return res.writeHead(current.answerQuestion(body)).end();
 		if (url.pathname === "/switch") return res.writeHead(await current.switchSession(body)).end();
+		if (url.pathname === "/tree") {
+			const navigation = parseTreeNavigation(body);
+			if (!navigation) return json(res, { message: "分支或总结选项无效。" }, 400);
+			const result = await current.switchTree(navigation);
+			return json(res, result, result.kind === "switched" ? 200 : result.kind === "conflict" ? 409 : 422);
+		}
+		if (url.pathname === "/share") {
+			const result = await current.share(body);
+			return json(res, result, result.kind === "shared" ? 200 : result.kind === "conflict" ? 409 : 422);
+		}
 		if (url.pathname === "/command") {
+			// These commands are handled in the browser, not dispatched as Pi commands.
+			if (/^\/(?:quit|share|delete|hotkeys|tree)(?:\s|$)/.test(body)) return json(res, { message: "请在输入框直接运行此网页命令。" }, 400);
 			const { status, ...result } = await current.command(body);
 			return json(res, result, status);
 		}

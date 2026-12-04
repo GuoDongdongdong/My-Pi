@@ -35,6 +35,12 @@ export function displayBranch(branch: readonly SessionEntry[]): DisplayMessage[]
 }
 
 function displayEntry(entry: SessionEntry): DisplayMessage[] {
+	if (entry.type === "compaction") {
+		return [{ id: entry.id, role: "note", label: "上下文压缩", blocks: displayBlocks("上下文压缩完成，旧消息仍可在网页中查看。") }];
+	}
+	if (entry.type === "branch_summary") {
+		return [{ id: entry.id, role: "note", label: "分支总结", blocks: displayBlocks(entry.summary) }];
+	}
 	if (entry.type === "custom_message" && entry.display) {
 		return [{ id: entry.id, role: "note", label: entry.customType, blocks: displayBlocks(entry.content) }];
 	}

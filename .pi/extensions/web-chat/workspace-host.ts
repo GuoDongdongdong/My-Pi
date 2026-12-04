@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { type ExtensionAPI, type ExtensionContext, SessionManager, type SessionInfo } from "@earendil-works/pi-coding-agent";
 import { createCodexQuotaReader } from "./codex-quota.ts";
+import { deleteConflict, savedSessionVersion, unlinkSessionFile } from "./delete-session.ts";
 import { pairBrowser } from "./pairing.ts";
 import { startServer, type WorkspaceRoutes } from "./server.ts";
 import { createWorkspaceWorker } from "./workspace-worker.ts";
@@ -39,6 +40,8 @@ function createWorkspace(ctx: ExtensionContext, notifyRestart: () => void) {
 	let expires = 0;
 	let discovering: Promise<void> | undefined;
 
+	const savedName = ({ name, firstMessage }: SessionInfo) => name || firstMessage.replace(/\s+/g, " ").trim().slice(0, 120) || "未命名会话";
+
 	async function list() {
 		if (expires <= Date.now()) {
 			discovering ??= SessionManager.list(cwd, dir, undefined, AbortSignal.timeout(5000)).then((sessions) => {
@@ -47,13 +50,17 @@ function createWorkspace(ctx: ExtensionContext, notifyRestart: () => void) {
 			}).finally(() => { discovering = undefined; });
 			await discovering;
 		}
+		const savedDates = new Map(cached.map(({ id, modified }) => [id, modified.toISOString()]));
 		return [
-			...Array.from(active.values(), (worker) => worker.info()),
-			...cached.filter(({ id }) => !active.has(id)).map(({ id, name, firstMessage, messageCount, modified }) => ({
-				id, name: name || firstMessage.replace(/\s+/g, " ").trim().slice(0, 120) || "未命名会话",
-				messageCount, modified, state: "history",
+			...Array.from(active.values(), (worker) => {
+				const info = worker.info();
+				return { ...info, modified: info.modified ?? savedDates.get(info.id) };
+			}),
+			...cached.filter(({ id }) => !active.has(id)).map((session) => ({
+				id: session.id, name: savedName(session),
+				messageCount: session.messageCount, modified: session.modified.toISOString(), state: "history",
 			})),
-		];
+		].sort((a, b) => (b.modified ?? "").localeCompare(a.modified ?? "") || a.id.localeCompare(b.id));
 	}
 
 	const routes: WorkspaceRoutes = {
@@ -71,7 +78,7 @@ function createWorkspace(ctx: ExtensionContext, notifyRestart: () => void) {
 			if (pending) return pending;
 			if (stopping.has(key)) return Promise.reject(new Error("这场会话正在关闭，请稍后再试。"));
 			if (active.has(key)) return Promise.resolve({ id: key });
-			if (id && !SessionManager.findById(cwd, id, dir)) return Promise.reject(new Error("当前项目没有这个历史会话。"));
+			if (id && !SessionManager.findById(cwd, id, dir)) return Promise.resolve(undefined);
 			const worker = createWorkspaceWorker(key, cli, cwd, [
 				"--session-dir", dir, "--session-id", key,
 				"-e", fileURLToPath(new URL("workspace-input.ts", import.meta.url)),
@@ -86,6 +93,50 @@ function createWorkspace(ctx: ExtensionContext, notifyRestart: () => void) {
 			}).finally(() => opening.delete(key));
 			opening.set(key, ready);
 			return ready;
+		},
+		async previewDelete(id) {
+			if (closing || stopping.has(id) || opening.has(id)) return deleteConflict;
+			const worker = active.get(id);
+			if (worker) {
+				if (worker.busy()) return deleteConflict;
+				const { leaf } = await worker.deletionTarget();
+				if (closing || stopping.has(id) || active.get(id) !== worker || worker.busy()) return deleteConflict;
+				return { status: 200, name: worker.info().name, leaf };
+			}
+			await list();
+			const saved = cached.find((session) => session.id === id);
+			if (!saved) return { status: 404, error: "会话已不存在。" };
+			const leaf = await savedSessionVersion(saved.path);
+			if (closing || active.has(id) || opening.has(id) || stopping.has(id)) return deleteConflict;
+			if (leaf === undefined) return { status: 404, error: "会话已不存在。" };
+			return { status: 200, name: savedName(saved), leaf };
+		},
+		async deleteSession(id, expectedLeaf) {
+			if (closing || stopping.has(id) || opening.has(id)) return deleteConflict;
+			const worker = active.get(id);
+			if (worker?.busy()) return deleteConflict;
+			stopping.add(id);
+			try {
+				let path: string | undefined;
+				if (worker) {
+					const target = await worker.deletionTarget();
+					if (active.get(id) !== worker || worker.busy() || target.leaf !== expectedLeaf) return deleteConflict;
+					await worker.stop();
+					path = target.path;
+				} else {
+					if (!expectedLeaf.startsWith("saved:")) return deleteConflict;
+					path = SessionManager.findById(cwd, id, dir);
+					if (!path) return { status: 404, error: "会话已不存在。" };
+					if (await savedSessionVersion(path) !== expectedLeaf) return deleteConflict;
+				}
+				const result = await unlinkSessionFile(path);
+				await discovering?.catch(() => {});
+				if (result.status === 204) cached = cached.filter((item) => item.id !== id);
+				return result;
+			} finally {
+				expires = 0;
+				stopping.delete(id);
+			}
 		},
 		async stop(id) {
 			const worker = active.get(id);

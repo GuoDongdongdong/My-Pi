@@ -49,17 +49,17 @@ export function startRpcWorker(command: string, cwd: string, args: string[], onE
 	}
 
 	return {
-		request<T extends RpcCommand>(command: T): Promise<Reply<T["type"]>> {
+		request<T extends RpcCommand>(command: T, { timeout = 30_000 }: { timeout?: number | null } = {}): Promise<Reply<T["type"]>> {
 			if (closed) return Promise.reject(new Error("Pi 会话进程已退出。"));
 			const id = String(++nextId);
 			return new Promise((resolve, reject) => {
-				const timeout = setTimeout(() => {
+				const timer = timeout === null ? undefined : setTimeout(() => {
 					pending.delete(id);
 					reject(new Error("Pi 未在时限内响应。"));
-				}, 30_000);
+				}, timeout);
 				pending.set(id, (response) => {
 					pending.delete(id);
-					clearTimeout(timeout);
+					clearTimeout(timer);
 					if (!response?.success) reject(new Error(response?.error || "Pi 会话进程已退出。"));
 					// Request ids correlate this response to the command's tagged result.
 					else resolve(response as Reply<T["type"]>);
