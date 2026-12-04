@@ -1,3 +1,4 @@
+import { createForkView } from "./fork-view.js";
 import { createTreeView } from "./tree-view.js";
 import { createCommandMenu } from "./command-menu.js";
 import { createCompletionSound } from "./completion-sound.js";
@@ -118,6 +119,7 @@ let loadingDeletePreview;
 const seenCompletions = new Map();
 const playCompletion = createCompletionSound();
 const workspace = createWorkspaceView(headers, () => {
+  forkView.close();
   treeView.close();
   modelPicker.close();
   if (workspace.selected && mobile.matches) sessionRail.open = false;
@@ -152,6 +154,20 @@ const treeView = createTreeView(headers, endpoint,
       promptInput.value = draft;
       promptInput.focus({ preventScroll: true });
     }
+    requestPoll();
+  });
+const forkView = createForkView(headers, endpoint,
+  (id) => sessionId === id && (!workspace.enabled || workspace.selected === id), (source, { id, draft }) => {
+    if (workspace.enabled && workspace.selected !== source) return;
+    if (!workspace.enabled && sessionId !== source && sessionId !== id && sessionId !== undefined) return;
+    if (sessionId === id) {
+      if (!promptInput.value) promptInput.value = draft;
+    } else {
+      drafts.set(id, draft);
+    }
+    if (workspace.enabled) workspace.selectFork(id);
+    canSend = false;
+    updateControls();
     requestPoll();
   });
 const confirmDelete = createDeleteView(headers, (target) => target.fromList || (canDelete() && target.id === sessionId && target.leaf === leaf),
@@ -413,6 +429,7 @@ function updateUsage(snapshot) {
 }
 
 function changeSession(next) {
+  forkView.close();
   treeView.close();
   modelPicker.close();
   if (sessionId !== undefined) {
@@ -722,8 +739,9 @@ async function submitPrompt() {
     else if (openDelete()) promptInput.value = "";
     return;
   }
-  if (/^\/tree(?:\s|$)/.test(draft.trim())) {
-    if (draft.trim() !== "/tree") error.textContent = "用法：/tree";
+  const branchCommand = /^\/(tree|fork)(?:\s|$)/.exec(draft.trim())?.[1];
+  if (branchCommand) {
+    if (draft.trim() !== `/${branchCommand}`) error.textContent = `用法：/${branchCommand}`;
     else if (!connected || !sessionId || (workspace.enabled && workspace.selected !== sessionId)) {
       error.textContent = "请先打开一场会话。";
     } else {
@@ -731,7 +749,7 @@ async function submitPrompt() {
       promptHistory.reset();
       promptInput.value = "";
       error.textContent = "";
-      await treeView.open(sessionId);
+      await (branchCommand === "fork" ? forkView : treeView).open(sessionId);
     }
     return;
   }

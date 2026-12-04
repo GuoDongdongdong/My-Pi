@@ -11,6 +11,7 @@
   <header class="topbar">
     <div class="top-row">
       <div class="top-actions" role="group" aria-label="会话操作">
+        <a class="quiet disclosure-link" href="/observability">可观测性</a>
         <button id="share-session" class="quiet" type="button" disabled>分享</button>
         <details id="extensions-panel" hidden>
           <summary class="quiet disclosure">扩展</summary>
@@ -96,11 +97,21 @@
     <p id="question-progress"></p>
     <h2 id="question-title" tabindex="-1" autofocus></h2>
     <form id="question-form">
-      <fieldset id="question-options" hidden><legend>选择一个答案</legend></fieldset>
-      <label id="question-custom" hidden>自定义回复
-        <textarea rows="3" name="answer" maxlength="4096"></textarea>
-      </label>
+      <div id="question-fields"></div>
+      <template id="question-field">
+        <fieldset class="question-field">
+          <legend class="question-caption"></legend>
+          <div class="question-options" hidden></div>
+          <label class="question-custom" hidden>自定义回复
+            <textarea rows="3" maxlength="4096"></textarea>
+          </label>
+        </fieldset>
+      </template>
       <p id="question-feedback" role="status"></p>
+      <nav id="question-pages" class="question-actions" aria-label="提问分页" hidden>
+        <button id="question-prev" class="quiet" type="button">上一页</button>
+        <button id="question-next" class="quiet" type="button">下一页</button>
+      </nav>
       <div class="question-actions">
         <button id="question-switch" class="quiet" type="button" hidden>切换会话</button>
         <button id="stop-question-run" class="quiet" type="button" hidden>终止任务</button>
@@ -123,6 +134,15 @@
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13M7 5.5V3.25h6V5.5M5 5.5l.8 11.25h8.4L15 5.5M8.25 8.5v5.25m3.5-5.25v5.25"/></svg>
     </button>
   </template>
+  <dialog id="fork-dialog" aria-labelledby="fork-title" aria-describedby="fork-help">
+    <div class="picker-header">
+      <h2 id="fork-title">分叉会话</h2>
+      <button type="button" class="quiet" id="close-fork" autofocus>关闭</button>
+    </div>
+    <p id="fork-help">选择一条提问，在该提问前创建独立会话。原会话不变，提问只填入输入框。</p>
+    <p id="fork-feedback" role="status"></p>
+    <ul id="fork-options" aria-label="可分叉的提问"></ul>
+  </dialog>
   <dialog id="tree-dialog" aria-labelledby="tree-title" aria-describedby="tree-help">
     <div class="picker-header">
       <h2 id="tree-title">会话分支</h2>
@@ -161,17 +181,21 @@
     <p id="share-details">确认后会把当前分支上传到 Pi 设置的 Radius 或 GitHub Gist。分享内容可能包含提问、回复、附件、工具输入与输出及系统提示。Gist 链接持有者可查看；Radius 链接按组织权限访问。请先确认内容不含敏感信息。</p>
     <div id="share-result" hidden>
       <label for="share-url">分享链接</label>
-      <input type="url" id="share-url" readonly>
+      <div class="share-link-row">
+        <input type="url" id="share-url" readonly>
+        <button id="regenerate-share" class="quiet" type="button" aria-label="重新生成分享链接" title="重新生成分享链接（不会撤销旧链接）">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 4v6h-6m6-.5A8 8 0 1 0 20 16"/></svg>
+        </button>
+      </div>
       <div class="share-actions">
-        <button id="copy-share-link" type="button" class="quiet">复制链接</button>
         <a id="open-share-link" target="_blank" rel="noopener noreferrer">打开链接</a>
         <a id="open-share-gist" target="_blank" rel="noopener noreferrer" hidden>打开原始 Gist</a>
       </div>
     </div>
     <p id="share-feedback" role="status"></p>
     <form class="question-actions">
-      <button id="cancel-share" class="quiet" type="button" autofocus>取消</button>
-      <button id="confirm-share" class="primary" type="submit">上传并生成链接</button>
+      <button id="cancel-share" class="quiet" type="button">取消</button>
+      <button id="confirm-share" class="primary" type="submit" autofocus>上传并生成链接</button>
     </form>
   </dialog>
   <dialog id="hotkeys-dialog" aria-labelledby="hotkeys-title">

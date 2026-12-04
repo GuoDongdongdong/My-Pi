@@ -1,5 +1,6 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import { questionTranscriptEntryType } from "./questions.ts";
 
 export type DisplayBlock = { type: "text"; text: string } | { type: "image"; src: string };
 export type DisplayMessage = {
@@ -35,6 +36,14 @@ export function displayBranch(branch: readonly SessionEntry[]): DisplayMessage[]
 }
 
 function displayEntry(entry: SessionEntry): DisplayMessage[] {
+	if (entry.type === "custom" && entry.customType === questionTranscriptEntryType) {
+		// The data is read from a session file; never treat it as HTML or a normal user prompt.
+		const { data } = entry;
+		if (data && typeof data === "object" && "text" in data && typeof data.text === "string"
+			&& "kind" in data && (data.kind === "question" || data.kind === "answer")) {
+			return [{ id: entry.id, role: "note", label: data.kind === "question" ? "Pi 提问" : "你的回复", blocks: displayBlocks(data.text) }];
+		}
+	}
 	if (entry.type === "compaction") {
 		return [{ id: entry.id, role: "note", label: "上下文压缩", blocks: displayBlocks("上下文压缩完成，旧消息仍可在网页中查看。") }];
 	}

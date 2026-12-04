@@ -6,10 +6,10 @@ export default function workspaceInput(pi: ExtensionAPI) {
 	pi.registerCommand(shareRpcCommand, {
 		description: "供本地网页工作台调用的分享命令",
 		async handler(args, ctx) {
-			const match = /^([a-f0-9-]{36}) ([a-zA-Z0-9_-]+)$/.exec(args);
+			const match = /^([a-f0-9-]{36}) (reuse|regenerate) ([a-zA-Z0-9_-]+)$/.exec(args);
 			if (ctx.mode !== "rpc" || !match) return;
-			const [, id, leaf] = match;
-			const result: ShareResult = await shareCurrentBranch(pi, ctx, Buffer.from(leaf, "base64url").toString("utf8"))
+			const [, id, mode, leaf] = match;
+			const result: ShareResult = await shareCurrentBranch(pi, ctx, Buffer.from(leaf, "base64url").toString("utf8"), mode === "regenerate" ? "regenerate" : "reuse")
 				.catch(() => ({ kind: "failed", message: "无法生成分享链接。" }));
 			ctx.ui.notify(`${shareRpcNotice}${JSON.stringify({ id, result })}`, "info");
 		},

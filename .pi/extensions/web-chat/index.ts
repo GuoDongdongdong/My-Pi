@@ -6,10 +6,12 @@ import { type ExtensionAPI, type ExtensionCommandContext, SessionManager } from 
 import { createCodexQuotaReader } from "./codex-quota.ts";
 import { createCompactionTask } from "./compaction.ts";
 import { deleteConflict, unlinkSessionFile } from "./delete-session.ts";
+import { forkConflict, forkQuestion } from "./fork-session.ts";
 import { pairBrowser, readPairingToken } from "./pairing.ts";
 import { createQuestionBridge } from "./questions.ts";
 import { type ChatServer, startServer } from "./server.ts";
 import { describeTree, switchTree } from "./session-tree.ts";
+import { readShareRecord } from "./share-record.ts";
 import { shareCurrentBranch } from "./share.ts";
 import { runCommand, webCommands } from "./slash-commands.ts";
 import { displayBranch, displayReply } from "./transcript.ts";
@@ -18,7 +20,7 @@ import { createUsageReader } from "./usage.ts";
 
 // Pi reloads the extension factory on session replacement. Share the browser handoff, not a stale session context.
 const handoffKey = Symbol.for("pi.web-chat.session-handoff");
-type Destination = { reason: "new" } | { reason: "resume"; path: string };
+type Destination = { reason: "new" } | { reason: "resume"; path: string } | { reason: "fork"; target: string };
 type Handoff = {
 	destination: Destination;
 	server: ChatServer;
@@ -218,6 +220,22 @@ export default function webChat(pi: ExtensionAPI) {
 					messageCount,
 				}));
 			},
+			async fork(leaf, target) {
+				if (sharing || compaction.running || switching || waitingForTerminal || !ctx.isIdle() || ctx.hasPendingMessages()
+					|| (sessionManager.getLeafId() ?? "") !== leaf) return forkConflict;
+				const question = forkQuestion(sessionManager.getEntry(target));
+				if (!question) return { kind: "failed", message: "找不到这条提问。" };
+				let id: string | undefined;
+				try {
+					const status = await replaceSession(server, ctx, { reason: "fork", target }, (freshCtx) => {
+						id = freshCtx.sessionManager.getSessionId();
+					});
+					if (status === 204 && id) return { kind: "forked", id, draft: question.draft };
+					return { kind: "failed", message: "Pi 已取消分叉或未能打开新会话。" };
+				} catch {
+					return { kind: "failed", message: "Pi 未能创建分叉会话。" };
+				}
+			},
 			tree: () => describeTree(sessionManager.getEntries(), sessionManager.getLeafId() ?? ""),
 			async switchTree(navigation) {
 				if (sharing || compaction.running || switching || waitingForTerminal) {
@@ -240,14 +258,15 @@ export default function webChat(pi: ExtensionAPI) {
 			},
 			answerQuestion: questions.respond,
 			codexQuota: createCodexQuotaReader(ctx.modelRegistry),
-			async share(leaf) {
+			shareRecord: () => readShareRecord(sessionManager.getSessionFile()),
+			async share(leaf, mode) {
 				if (sharing || compaction.running || switching || waitingForTerminal || runtime[handoffKey]) {
 					return { kind: "conflict", message: "请等当前会话空闲后再分享。" };
 				}
 				sharing = true;
 				updates.notify();
 				try {
-					return await shareCurrentBranch(pi, ctx, leaf);
+					return await shareCurrentBranch(pi, ctx, leaf, mode);
 				} finally {
 					sharing = false;
 					updates.notify();
@@ -287,7 +306,7 @@ export default function webChat(pi: ExtensionAPI) {
 		});
 	}
 
-	async function replaceSession(server: ChatServer, ctx: ExtensionCommandContext, destination: Destination) {
+	async function replaceSession(server: ChatServer, ctx: ExtensionCommandContext, destination: Destination, onAttach?: (ctx: ExtensionCommandContext) => void) {
 		const transfer: Handoff = { destination, server, detached: false };
 		runtime[handoffKey] = transfer;
 		switching = true;
@@ -297,9 +316,10 @@ export default function webChat(pi: ExtensionAPI) {
 				if (!transfer.attach) return;
 				transfer.attach(freshCtx);
 				attached = true;
+				onAttach?.(freshCtx);
 			};
-			const result = destination.reason === "new"
-				? await ctx.newSession({ withSession })
+			const result = destination.reason === "new" ? await ctx.newSession({ withSession })
+				: destination.reason === "fork" ? await ctx.fork(destination.target, { withSession })
 				: await ctx.switchSession(destination.path, { withSession });
 			return result.cancelled || !attached ? 422 : 204;
 		} finally {
@@ -311,5 +331,5 @@ export default function webChat(pi: ExtensionAPI) {
 }
 
 function matches(destination: Destination, reason: string, path: string | undefined) {
-	return destination.reason === reason && (destination.reason === "new" || (path !== undefined && resolve(path) === destination.path));
+	return destination.reason === reason && (destination.reason !== "resume" || (path !== undefined && resolve(path) === destination.path));
 }

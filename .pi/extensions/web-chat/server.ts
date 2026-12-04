@@ -3,8 +3,11 @@ import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { CodexQuota } from "./codex-quota.ts";
 import type { DeletePreview, DeleteResult } from "./delete-session.ts";
+import type { ForkResult } from "./fork-session.ts";
+import { serveObservability } from "./observability.ts";
 import { type describeTree, parseTreeNavigation, type TreeNavigation, type TreeResult } from "./session-tree.ts";
-import type { ShareResult } from "./share.ts";
+import type { ShareRecord } from "./share-record.ts";
+import type { ShareMode, ShareResult } from "./share.ts";
 import type { CommandResult, WebCommand } from "./slash-commands.ts";
 
 const defaultPort = 3141;
@@ -20,9 +23,11 @@ export type ChatRoutes = {
 	abort?: () => Promise<boolean>;
 	steer?: (prompt: string) => Promise<"queued" | "handled" | "busy">;
 	codexQuota: () => Promise<CodexQuota>;
+	fork: (leaf: string, target: string) => Promise<ForkResult>;
 	tree: () => ReturnType<typeof describeTree> | Promise<ReturnType<typeof describeTree>>;
 	switchTree: (navigation: TreeNavigation) => Promise<TreeResult>;
-	share: (leaf: string) => Promise<ShareResult>;
+	share: (leaf: string, mode: ShareMode) => Promise<ShareResult>;
+	shareRecord: () => Promise<ShareRecord | undefined>;
 	deleteSession?: (leaf: string) => Promise<DeleteResult>;
 	listExtensions?: () => Promise<{ paths: string[]; complete: boolean }>;
 	listCommands: () => WebCommand[] | Promise<WebCommand[]>;
@@ -50,6 +55,11 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 			[
 				["/", "view.html", "text/html"],
 				["/view.js", "view.js", "text/javascript"],
+				["/observability", "observability.html", "text/html"],
+				["/observability.css", "observability.css", "text/css"],
+				["/observability-view.js", "observability-view.js", "text/javascript"],
+				["/observability-session.js", "observability-session.js", "text/javascript"],
+				["/observability-ui.js", "observability-ui.js", "text/javascript"],
 				["/extensions-view.js", "extensions-view.js", "text/javascript"],
 				["/live-updates.js", "live-updates.js", "text/javascript"],
 				["/markdown-view.js", "markdown-view.js", "text/javascript"],
@@ -65,6 +75,7 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 				["/share-view.js", "share-view.js", "text/javascript"],
 				["/delete-view.js", "delete-view.js", "text/javascript"],
 				["/tree-view.js", "tree-view.js", "text/javascript"],
+				["/fork-view.js", "fork-view.js", "text/javascript"],
 				["/view.css", "view.css", "text/css"],
 			].map(async ([path, file, type]) => [path, { body: await readFile(new URL(file, import.meta.url)), type }] as const),
 		),
@@ -112,6 +123,9 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 			return res.writeHead(200, { "Content-Type": `${asset.type}; charset=utf-8` }).end(asset.body);
 		}
 		if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
+		if (url.pathname.startsWith("/api/observability/")) {
+			return req.method === "GET" ? serveObservability(url, res) : res.writeHead(405).end();
+		}
 		if (workspace && req.method === "POST" && url.pathname === "/restart") {
 			if (req.headers.origin !== origin) return res.writeHead(403).end();
 			const restart = !restarting && pendingWrites === 0 ? workspace.restart() : undefined;
@@ -205,6 +219,11 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 				const result = await current.listExtensions();
 				return isCurrent() ? json(res, result) : res.writeHead(409).end();
 			}
+			if (url.pathname === "/share") {
+				if (!matchingSession) return res.writeHead(409).end();
+				const record = await current.shareRecord();
+				return isCurrent() ? json(res, { record }) : res.writeHead(409).end();
+			}
 			if (url.pathname === "/tree") {
 				if (!matchingSession) return res.writeHead(409).end();
 				const result = await current.tree();
@@ -215,7 +234,7 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 			}
 			return res.writeHead(404).end();
 		}
-		if (req.method !== "POST" || !["/prompt", "/steer", "/switch", "/command", "/answer-question", "/abort", "/share", "/tree"].includes(url.pathname)) {
+		if (req.method !== "POST" || !["/prompt", "/steer", "/switch", "/command", "/answer-question", "/abort", "/share", "/tree", "/fork"].includes(url.pathname)) {
 			return res.writeHead(405).end();
 		}
 		if (req.headers.origin !== origin) return res.writeHead(403).end();
@@ -236,6 +255,12 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 		if (!isCurrent()) return res.writeHead(409).end();
 		if (url.pathname === "/answer-question") return res.writeHead(current.answerQuestion(body)).end();
 		if (url.pathname === "/switch") return res.writeHead(await current.switchSession(body)).end();
+		if (url.pathname === "/fork") {
+			const leaf = url.searchParams.get("leaf");
+			if (leaf === null || !/^[a-zA-Z0-9_-]{1,128}$/.test(leaf) || !/^[a-zA-Z0-9_-]{1,128}$/.test(body)) return res.writeHead(400).end();
+			const result = await current.fork(leaf, body);
+			return json(res, result, result.kind === "forked" ? 200 : result.kind === "conflict" ? 409 : 422);
+		}
 		if (url.pathname === "/tree") {
 			const navigation = parseTreeNavigation(body);
 			if (!navigation) return json(res, { message: "分支或总结选项无效。" }, 400);
@@ -243,12 +268,14 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 			return json(res, result, result.kind === "switched" ? 200 : result.kind === "conflict" ? 409 : 422);
 		}
 		if (url.pathname === "/share") {
-			const result = await current.share(body);
+			const mode = url.searchParams.get("mode") ?? "reuse";
+			if (mode !== "reuse" && mode !== "regenerate") return res.writeHead(400).end();
+			const result = await current.share(body, mode);
 			return json(res, result, result.kind === "shared" ? 200 : result.kind === "conflict" ? 409 : 422);
 		}
 		if (url.pathname === "/command") {
 			// These commands are handled in the browser, not dispatched as Pi commands.
-			if (/^\/(?:quit|share|delete|hotkeys|tree)(?:\s|$)/.test(body)) return json(res, { message: "请在输入框直接运行此网页命令。" }, 400);
+			if (/^\/(?:quit|share|delete|hotkeys|tree|fork)(?:\s|$)/.test(body)) return json(res, { message: "请在输入框直接运行此网页命令。" }, 400);
 			const { status, ...result } = await current.command(body);
 			return json(res, result, status);
 		}

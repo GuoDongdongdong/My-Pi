@@ -39,6 +39,7 @@ button, .quiet {
   background: transparent;
   line-height: 1.3;
 }
+.disclosure-link { display: inline-flex; align-items: center; color: inherit; text-decoration: none; }
 button:not(:disabled):hover, .quiet:hover, details[open] > .quiet { background: var(--accent-soft); color: var(--accent); }
 .primary, .primary:not(:disabled):hover { background: var(--accent); color: var(--on-accent); font-weight: 680; }
 .primary:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 90%, var(--ink)); }
@@ -48,7 +49,7 @@ svg { width: 1.125rem; height: 1.125rem; flex: none; fill: none; stroke: current
 .disclosure::-webkit-details-marker { display: none; }
 .disclosure::after { content: ""; width: .34rem; height: .34rem; border-inline-end: 1.5px solid; border-block-end: 1.5px solid; transform: rotate(45deg); margin: -.18rem .15rem 0 .15rem; }
 details[open] > .disclosure::after { transform: rotate(225deg); margin-top: .2rem; }
-input[type="search"], #question-custom textarea, #tree-summary-instructions {
+input[type="search"], .question-custom textarea, #tree-summary-instructions {
   width: 100%; min-height: 2.75rem; border: 1px solid var(--line); border-radius: .65rem;
   padding: .55rem .7rem; background: var(--surface);
 }
@@ -197,11 +198,15 @@ dialog { width: min(34rem, calc(100vw - 2rem)); max-height: 85dvh; padding: 1.2r
 dialog::backdrop { background: var(--scrim); }
 #question-progress { margin: 0; color: var(--accent); font-size: .83rem; }
 #question-title { margin: .45rem 0 1rem; font-size: 1.35rem; overflow-wrap: anywhere; }
-#question-options { min-width: 0; margin: 0 0 .75rem; padding: .5rem; border: 1px solid var(--line); border-radius: .7rem; }
+#question-fields { display: grid; gap: 1rem; }
+.question-field { min-width: 0; margin: 0; padding: 0; border: 0; }
+.question-caption { margin-block-end: .45rem; padding: 0; font-weight: 600; overflow-wrap: anywhere; }
+.question-options { margin-block-end: .75rem; padding: .5rem; border: 1px solid var(--line); border-radius: .7rem; }
+.question-choice-hint { margin: 0 .5rem .2rem; color: var(--muted); font-size: .85rem; }
 .answer-option { display: flex; align-items: center; gap: .65rem; min-height: 2.75rem; padding: .4rem .5rem; border-radius: .4rem; overflow-wrap: anywhere; cursor: pointer; }
 .answer-option:has(:checked) { background: var(--accent-soft); }
 .answer-option input { margin: 0; accent-color: var(--accent); }
-#question-custom textarea { display: block; margin-top: .35rem; resize: vertical; }
+.question-custom textarea { display: block; margin-top: .35rem; resize: vertical; }
 #question-feedback, #session-feedback, #model-feedback { margin: .65rem 0; color: var(--muted); }
 #question-feedback:empty, #session-feedback:empty, #model-feedback:empty { display: none; }
 .question-actions, .picker-header { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
@@ -212,7 +217,9 @@ dialog::backdrop { background: var(--scrim); }
 #hotkeys-dialog dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: .85rem; margin: 0; font-size: .875rem; }
 #hotkeys-dialog dt, #hotkeys-dialog dd { margin: 0; padding-block: .55rem; border-top: 1px solid var(--line); }
 #hotkeys-dialog kbd { padding: .05em .25em; border: 1px solid var(--line); border-radius: .25rem; background: var(--page); }
-#share-url { display: block; width: 100%; min-height: 2.75rem; padding: .45rem .65rem; border: 1px solid var(--line); border-radius: .55rem; background: var(--page); }
+.share-link-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .45rem; }
+#regenerate-share { display: grid; place-items: center; min-width: 2.75rem; padding: 0; }
+#share-url { display: block; width: 100%; min-width: 0; min-height: 2.75rem; padding: .45rem .65rem; border: 1px solid var(--line); border-radius: .55rem; background: var(--page); cursor: copy; }
 #share-feedback, #delete-feedback { color: var(--muted); }
 #share-feedback:empty, #delete-feedback:empty { display: none; }
 #delete-details { overflow-wrap: anywhere; }
@@ -224,14 +231,15 @@ dialog::backdrop { background: var(--scrim); }
 #sessions, #model-options { display: grid; gap: .35rem; margin-top: .6rem; padding: 3px; }
 #sessions, #model-options { overflow-y: auto; scrollbar-width: thin; overscroll-behavior-y: contain; }
 #tree-dialog { width: min(44rem, calc(100vw - 2rem)); }
-#tree-help, #tree-feedback { color: var(--muted); font-size: .875rem; }
-#tree-feedback:empty { display: none; }
+#tree-help, #tree-feedback, #fork-help, #fork-feedback { color: var(--muted); font-size: .875rem; }
+#tree-feedback:empty, #fork-feedback:empty { display: none; }
 #tree-summary h3 { margin: .85rem 0 .35rem; }
 #tree-summary p { color: var(--muted); }
 #tree-summary-form { margin-block: .75rem; }
 #tree-summary-instructions { display: block; margin-block: .35rem .6rem; resize: vertical; }
 #tree-summary-back { margin-top: .65rem; }
-#tree-options { list-style: none; padding: 0; margin: .75rem 0 0; max-height: 55dvh; overflow: auto; }
+#tree-options, #fork-options { list-style: none; padding: 0; margin: .75rem 0 0; max-height: 55dvh; overflow: auto; }
+.fork-option { display: block; width: 100%; text-align: start; overflow-wrap: anywhere; }
 .tree-node { display: flex; align-items: baseline; gap: .35rem; width: 100%; padding: .45rem .55rem; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .tree-node span:nth-child(2) { min-width: 0; }
 .tree-indent { flex: none; color: var(--muted); font-family: monospace; }

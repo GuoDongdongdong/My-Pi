@@ -1,6 +1,6 @@
 type CompactionStatus = { kind: "running" } | { kind: "finished"; message: string };
 
-export function createCompactionTask(notify: () => void) {
+export function createCompactionTask(notify: () => void, onSuccess?: () => void) {
 	let status: CompactionStatus | undefined;
 	return {
 		get status() { return status; },
@@ -13,6 +13,7 @@ export function createCompactionTask(notify: () => void) {
 					await run();
 					// Successful compaction is already saved as a session entry.
 					status = undefined;
+					onSuccess?.();
 				} catch (error) {
 					const detail = error instanceof Error ? error.message : String(error);
 					const message = detail === "Compaction cancelled" ? "已取消上下文压缩。"

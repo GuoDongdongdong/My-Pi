@@ -1,11 +1,15 @@
 import { spawn } from "node:child_process";
 import type { JsonAgentSessionEvent, RpcCommand, RpcExtensionUIRequest, RpcExtensionUIResponse, RpcResponse } from "@earendil-works/pi-coding-agent";
 
+import { workspaceQuestionEnv } from "./questions.ts";
+
 type RpcRecord = RpcResponse | JsonAgentSessionEvent | RpcExtensionUIRequest;
 type Reply<T extends RpcCommand["type"]> = Extract<RpcResponse, { command: T; success: true }>;
 
 export function startRpcWorker(command: string, cwd: string, args: string[], onEvent: (event: Exclude<RpcRecord, RpcResponse>) => void, onClose: () => void) {
-	const child = spawn(process.execPath, [command, "--mode", "rpc", ...args], { cwd, stdio: ["pipe", "pipe", "ignore"] });
+	const child = spawn(process.execPath, [command, "--mode", "rpc", ...args], {
+		cwd, stdio: ["pipe", "pipe", "ignore"], env: { ...process.env, [workspaceQuestionEnv]: "1" },
+	});
 	const pending = new Map<string, (result?: RpcResponse) => void>();
 	let nextId = 0;
 	let buffer = "";

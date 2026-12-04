@@ -78,6 +78,11 @@ export function createWorkspaceView(headers, onSelect, onFeedback, onSessions) {
         nextRefresh = version === listVersion ? Date.now() + 1500 : 0;
       });
     },
+    selectFork(id) {
+      listVersion++;
+      nextRefresh = 0;
+      select(id);
+    },
     async open(id) {
       const existing = id && sessions.find((session) => session.id === id && session.state !== "history");
       if (existing) { select(id); return true; }

@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
 import type { JsonAgentSessionEvent, RpcExtensionUIRequest, SessionEntry, SessionStats } from "@earendil-works/pi-coding-agent";
+import { forkConflict, forkQuestion } from "./fork-session.ts";
 import { createCompactionTask } from "./compaction.ts";
-import { parseQuestionResponse, type WebQuestion } from "./questions.ts";
+import { parseQuestionBatchResponse, parseQuestionResponse, type QuestionBatch, readWorkspaceQuestion, type WebQuestion } from "./questions.ts";
 import type { ChatRoutes } from "./server.ts";
 import { describeTree, treeRpcCommand, treeRpcNotice, type TreeNavigation, type TreeResult } from "./session-tree.ts";
-import { type ShareResult, isHttpsUrl, shareRpcCommand, shareRpcNotice } from "./share.ts";
+import { isHttpsUrl, readShareRecord } from "./share-record.ts";
+import { type ShareMode, type ShareResult, shareRpcCommand, shareRpcNotice } from "./share.ts";
 import { type CommandResult, modelChoices, stepThinkingLevel, webCommands } from "./slash-commands.ts";
 import { displayBranch, type DisplayMessage } from "./transcript.ts";
 import { createUpdates } from "./updates.ts";
@@ -13,7 +15,7 @@ import { startRpcWorker } from "./workspace-rpc.ts";
 
 type Dialog = Extract<RpcExtensionUIRequest, { method: "select" | "input" | "confirm" | "editor" }>;
 
-export function createWorkspaceWorker(id: string, cli: string, cwd: string, args: string[], onClose: () => void, common: Pick<ChatRoutes, "codexQuota" | "listSessions">) {
+export function createWorkspaceWorker(id: string, cli: string, cwd: string, args: string[], onClose: () => void, common: Pick<ChatRoutes, "codexQuota" | "listSessions">, forkSession: (file: string, parent: string | null) => Promise<string>) {
 	let running = false;
 	let completionId: string | undefined;
 	let completedAt: number | undefined;
@@ -29,7 +31,7 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 	let steering: ReturnType<typeof sendSteering> | undefined;
 	let dialog: Dialog | undefined;
 	let dialogTimer: ReturnType<typeof setTimeout> | undefined;
-	let question: WebQuestion | undefined;
+	let question: WebQuestion | QuestionBatch | undefined;
 	let name: string | undefined;
 	let firstPrompt: string | undefined;
 	let notice: string | undefined;
@@ -42,7 +44,7 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 	const live: string[] = [];
 	const activeTools = new Map<string, string>();
 	const updates = createUpdates();
-	const compaction = createCompactionTask(() => { version++; updates.notify(); });
+	const compaction = createCompactionTask(() => { version++; updates.notify(); }, () => recordCompletion(Date.now()));
 	let history: DisplayMessage[] = [];
 	let usage = { model: undefined as string | undefined, thinking: "", context: undefined as SessionStats["contextUsage"], totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 } };
 	let refreshing: Promise<void> | undefined;
@@ -91,11 +93,29 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 		},
 		command,
 		share: shareBranch,
+		async shareRecord() {
+			await refresh();
+			return readShareRecord(sessionFile);
+		},
 		async tree() {
 			await refresh();
 			return describeTree(entries.values(), leaf);
 		},
 		switchTree: navigateBranch,
+		async fork(expectedLeaf, target) {
+			if (busy()) return forkConflict;
+			await refreshing;
+			await refresh();
+			if (busy() || leaf !== expectedLeaf) return forkConflict;
+			const question = forkQuestion(entries.get(target));
+			if (!sessionFile || !question) return { kind: "failed", message: "找不到这条提问。" };
+			try {
+				const id = await forkSession(sessionFile, question.parent);
+				return { kind: "forked", id, draft: question.draft };
+			} catch {
+				return { kind: "failed", message: "无法创建分叉会话，原会话未更改。" };
+			}
+		},
 		submit: async (prompt) => {
 			if (busy()) return false;
 			await sendPrompt(prompt.startsWith("/") ? `/${prompt}` : prompt);
@@ -151,6 +171,11 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 		return local.startsWith("../") ? path : local;
 	}
 
+	function recordCompletion(time: number | undefined) {
+		completionId = randomUUID();
+		completedAt = time;
+	}
+
 	function onEvent(event: JsonAgentSessionEvent | RpcExtensionUIRequest) {
 		switch (event.type) {
 			case "agent_start": compaction.clearResult(); running = true; activitySince ??= Date.now(); break;
@@ -159,10 +184,7 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 			case "auto_retry_end": phase = "等待模型响应"; break;
 			case "agent_settled":
 				// Record the end on the worker so polling cannot miss a short run in another tab.
-				if (running) {
-					completionId = randomUUID();
-					completedAt = event.aborted ? undefined : Date.now();
-				}
+				if (running) recordCompletion(event.aborted ? undefined : Date.now());
 				running = false; activitySince = undefined; turn = 0; phase = "等待 Pi 输出";
 				live.length = 0; activeTools.clear(); clearDialog(); version++;
 				break;
@@ -213,7 +235,8 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 						break;
 					}
 					dialog = event;
-					question = {
+					const toolQuestion = event.method === "input" ? readWorkspaceQuestion(event.title) : undefined;
+					question = toolQuestion ?? {
 						id: event.id, question: event.method === "confirm" ? `${event.title}\n${event.message}` : event.title,
 						position: 1, total: 1,
 						options: event.method === "select" ? event.options : event.method === "confirm" ? ["确认", "拒绝"] : undefined,
@@ -238,6 +261,15 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 
 	function answer(body: string): 204 | 400 | 409 {
 		if (!question || !dialog) return 409;
+		if (question.kind === "batch") {
+			const reply = parseQuestionBatchResponse(body, question);
+			if (typeof reply === "number") return reply;
+			const { id } = dialog;
+			const value = JSON.stringify({ id: question.id, ...reply });
+			clearDialog();
+			client.respond(reply.kind === "cancel" ? { type: "extension_ui_response", id, cancelled: true } : { type: "extension_ui_response", id, value });
+			return 204;
+		}
 		const answer = parseQuestionResponse(body, question);
 		if (typeof answer === "number") return answer;
 		const { id, method } = dialog;
@@ -274,7 +306,7 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 		}
 	}
 
-	async function shareBranch(expectedLeaf: string): Promise<ShareResult> {
+	async function shareBranch(expectedLeaf: string, mode: ShareMode): Promise<ShareResult> {
 		if (busy()) return { kind: "conflict", message: "请等当前会话空闲后再分享。" };
 		const id = randomUUID();
 		const { promise, resolve } = Promise.withResolvers<ShareResult>();
@@ -287,7 +319,7 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 			if (!commands.some(({ name, source }) => name === shareRpcCommand && source === "extension")) {
 				return { kind: "failed", message: "当前 Pi 没有加载网页分享扩展，请重新打开会话。" };
 			}
-			await client.request({ type: "prompt", message: `/${shareRpcCommand} ${id} ${Buffer.from(expectedLeaf).toString("base64url")}` });
+			await client.request({ type: "prompt", message: `/${shareRpcCommand} ${id} ${mode} ${Buffer.from(expectedLeaf).toString("base64url")}` }, { timeout: 80_000 });
 			return await promise;
 		} catch {
 			return { kind: "failed", message: "Pi 未能处理分享请求。" };

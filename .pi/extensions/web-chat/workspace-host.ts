@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { type ExtensionAPI, type ExtensionContext, SessionManager, type SessionInfo } from "@earendil-works/pi-coding-agent";
 import { createCodexQuotaReader } from "./codex-quota.ts";
@@ -85,7 +85,7 @@ function createWorkspace(ctx: ExtensionContext, notifyRestart: () => void) {
 			], () => {
 				if (active.get(key) === worker) active.delete(key);
 				expires = 0;
-			}, { listSessions: list, codexQuota });
+			}, { listSessions: list, codexQuota }, forkSession);
 			active.set(key, worker);
 			const ready = worker.ready().then(() => ({ id: key }), async () => {
 				await worker.stop();
@@ -151,5 +151,20 @@ function createWorkspace(ctx: ExtensionContext, notifyRestart: () => void) {
 			return 204;
 		},
 	};
+	async function forkSession(source: string, parent: string | null) {
+		// Use a separate manager so opening the fork never moves the source worker.
+		const manager = parent ? SessionManager.open(source, dir) : SessionManager.create(cwd, dir);
+		const file = parent ? manager.createBranchedSession(parent) : manager.newSession({ parentSession: source });
+		if (!file) throw new Error("无法创建分叉会话文件。");
+		// A fork before the first question has no conversation yet. Save its lineage explicitly.
+		if (!existsSync(file)) {
+			const entries = [manager.getHeader(), ...manager.getEntries()];
+			writeFileSync(file, `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`, { flag: "wx", mode: 0o600 });
+		}
+		const next = await routes.open(manager.getSessionId());
+		if (!next) throw new Error("找不到分叉会话。");
+		return next.id;
+	}
+
 	return { routes, async stop() { closing = true; await Promise.allSettled(Array.from(active.values(), (worker) => worker.stop())); } };
 }

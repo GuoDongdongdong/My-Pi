@@ -1,4 +1,5 @@
 import { stat, unlink } from "node:fs/promises";
+import { forgetShareRecord } from "./share-record.ts";
 
 export type DeleteResult = { status: 204 } | { status: 404 | 409 | 422; error: string };
 
@@ -21,6 +22,7 @@ export async function unlinkSessionFile(path: string | undefined): Promise<Delet
 	if (!path) return { status: 204 };
 	try {
 		await unlink(path);
+		await forgetShareRecord(path).catch(() => {});
 		return { status: 204 };
 	} catch (error) {
 		if (error instanceof Error && "code" in error && error.code === "ENOENT") return { status: 204 };
