@@ -56,7 +56,9 @@ input[type="search"], .question-custom textarea, #tree-summary-instructions {
 ::placeholder { color: var(--muted); opacity: 1; }
 
 .topbar { position: sticky; inset-block-start: 0; z-index: 4; background: var(--chrome); border-block-end: 1px solid var(--line); }
-.top-row { display: flex; align-items: center; justify-content: flex-end; padding: .35rem var(--gutter); }
+.top-row { display: flex; align-items: center; justify-content: space-between; gap: .45rem; padding: .35rem var(--gutter); }
+.workbench-icon { display: block; flex: none; }
+.primary-nav-link { gap: .45rem; }
 .empty-mark { display: block; color: var(--accent); font: 1.5rem/1 var(--mono); }
 #status { margin: 0; padding: .3rem .7rem; font-size: .85rem; color: var(--muted); overflow-wrap: anywhere; }
 .top-actions { display: flex; align-items: center; gap: .35rem; white-space: nowrap; font-size: .875rem; }

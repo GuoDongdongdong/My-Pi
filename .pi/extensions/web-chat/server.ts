@@ -43,6 +43,7 @@ export type WorkspaceRoutes = {
 	previewDelete: (id: string) => Promise<DeletePreview>;
 	deleteSession: (id: string, leaf: string) => Promise<DeleteResult>;
 	restart: () => (() => void) | undefined;
+	browserPresence?: (open: boolean) => void;
 };
 
 export type ChatServer = Awaited<ReturnType<typeof startServer>>;
@@ -55,6 +56,9 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 			[
 				["/", "view.html", "text/html"],
 				["/view.js", "view.js", "text/javascript"],
+				["/pi-workbench.svg", "pi-workbench.svg", "image/svg+xml"],
+				["/browser-presence.js", "browser-presence.js", "text/javascript"],
+				["/local-access.js", "local-access.js", "text/javascript"],
 				["/observability", "observability.html", "text/html"],
 				["/observability.css", "observability.css", "text/css"],
 				["/observability-view.js", "observability-view.js", "text/javascript"],
@@ -83,6 +87,7 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 	const instance = workspace ? randomUUID() : undefined;
 	let routes: ChatRoutes | undefined;
 	let pendingWrites = 0;
+	let browserPages = 0;
 	let restarting = false;
 	const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
 		res.setHeader("Cache-Control", "no-store");
@@ -91,7 +96,7 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 		res.setHeader("X-Content-Type-Options", "nosniff");
 		res.setHeader(
 			"Content-Security-Policy",
-			"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+			`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data: ${origin}/pi-workbench.svg; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
 		);
 		void route(req, res).catch(() => res.writeHead(500).end());
 	});
@@ -122,7 +127,29 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 		if (req.method === "GET" && asset) {
 			return res.writeHead(200, { "Content-Type": `${asset.type}; charset=utf-8` }).end(asset.body);
 		}
+		if (url.pathname === "/local-access") {
+			// Only a request from the workbench page can bootstrap browser access. No CORS or preflight is allowed.
+			if (req.method !== "POST" || req.headers.origin !== origin || req.headers["x-pi-web-chat"] !== "bootstrap") {
+				return res.writeHead(403).end();
+			}
+			return json(res, { token });
+		}
 		if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
+		if (req.method === "GET" && url.pathname === "/browser-presence") {
+			const notify = workspace?.browserPresence;
+			if (!notify) return res.writeHead(204).end();
+			res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+			res.write(": open\n\n");
+			if (++browserPages === 1) notify(true);
+			const heartbeat = setInterval(() => {
+				if (res.writableLength === 0) res.write(": keepalive\n\n");
+			}, 15_000);
+			res.once("close", () => {
+				clearInterval(heartbeat);
+				if (--browserPages === 0) notify(false);
+			});
+			return;
+		}
 		if (url.pathname.startsWith("/api/observability/")) {
 			return req.method === "GET" ? serveObservability(url, res) : res.writeHead(405).end();
 		}

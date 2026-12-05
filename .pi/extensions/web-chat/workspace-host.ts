@@ -13,7 +13,10 @@ export default function workspaceExtension(pi: ExtensionAPI) {
 	pi.on("session_start", async (_event, ctx) => {
 		try {
 			const workbench = createWorkspace(ctx, () => ctx.ui.notify("PI_WORKSPACE_RESTART", "info"));
-			const server = await startServer(await pairBrowser("web-workspace-token"), workbench.routes, 3142);
+			const routes: WorkspaceRoutes = process.env.PI_WORKSPACE_EXIT_WITH_BROWSER === "1"
+				? { ...workbench.routes, browserPresence: (open) => ctx.ui.notify(open ? "PI_WORKSPACE_BROWSER_OPEN" : "PI_WORKSPACE_BROWSER_CLOSED", "info") }
+				: workbench.routes;
+			const server = await startServer(await pairBrowser("web-workspace-token"), routes, 3142);
 			stop = async () => { server.close(); await workbench.stop(); };
 			ctx.ui.notify(`PI_WORKSPACE_URL:${server.url}`, "info");
 		} catch (error) {

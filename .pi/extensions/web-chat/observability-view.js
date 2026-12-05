@@ -1,3 +1,5 @@
+import { trackBrowserPage } from "./browser-presence.js";
+import { readLocalAccessToken } from "./local-access.js";
 import { loadSession, renderSession } from "./observability-session.js";
 import { bar, cost, count, duration, el, fields, link, section, sessionName, table, time, viewUrl } from "./observability-ui.js";
 
@@ -11,8 +13,12 @@ const auto = document.querySelector("#obs-live");
 const refresh = document.querySelector("#obs-refresh");
 const titles = { overview: "可观测性", sessions: "会话", tools: "工具", session: "会话详情" };
 const serviceError = "无法连接观测服务。请确认已启用 pi-observability，并启动一个加载了该扩展的 Pi 会话。";
-let token;
-try { token = localStorage.getItem("pi.web-chat-token"); } catch { /* Browser storage may be disabled. */ }
+let token = await readLocalAccessToken();
+if (!token) {
+  try { token = localStorage.getItem("pi.web-chat-token"); } catch { /* Browser storage may be disabled. */ }
+}
+
+if (/^[a-f0-9]{64}$/.test(token ?? "")) trackBrowserPage(token);
 
 let snapshot;
 let loading = false;
@@ -41,7 +47,7 @@ auto.addEventListener("click", () => {
 refresh.addEventListener("click", () => void update());
 
 if (!/^[a-f0-9]{64}$/.test(token ?? "")) {
-  status.textContent = "尚未授权。请先在当前浏览器配对 Pi 工作台，再打开可观测性。";
+  status.textContent = "无法连接本机工作台，请确认服务正在运行并刷新页面。";
 } else if (view === "session" && !/^[a-zA-Z0-9_-]{1,128}$/.test(session ?? "")) {
   status.textContent = "会话链接无效。请从会话列表重新打开。";
 } else {
@@ -57,7 +63,7 @@ function refreshIfIdle() {
 
 async function get(path) {
   const response = await fetch(`/api/observability${path}`, { headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
-  if (response?.status === 403) throw new Error("工作台授权已失效，请重新配对后再打开本页。");
+  if (response?.status === 403) throw new Error("工作台连接已失效，请刷新页面。");
   if (!response?.ok) throw new Error(serviceError);
   return response.json().catch(() => { throw new Error(serviceError); });
 }

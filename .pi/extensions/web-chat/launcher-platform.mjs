@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { access, readFile } from "node:fs/promises";
 import { basename, delimiter, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
@@ -27,6 +28,11 @@ export async function findPi({ platform = process.platform, path = process.env.P
       const cli = join(directory, "pi");
       try { await access(cli, constants.X_OK); return cli; } catch { /* Search the rest of PATH. */ }
     }
+  }
+  if (platform === "win32") {
+    // PowerShell functions are not on PATH; a built checkout already has the same Node CLI.
+    const cli = fileURLToPath(new URL("../../../packages/coding-agent/dist/bundle/cli.js", import.meta.url));
+    try { await access(cli, constants.R_OK); return cli; } catch { /* The checkout may not have been built. */ }
   }
   throw new Error("找不到 Pi 的 Node.js CLI。请用 npm 安装 @earendil-works/pi-coding-agent 并将安装目录加入 PATH。");
 }

@@ -3,6 +3,7 @@ import { access, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { createWorkbenchIcon } from "./windows-icon.mjs";
 
 const run = promisify(execFile);
 
@@ -17,7 +18,9 @@ export async function installWindowsLauncher(settings) {
     const bundle = join(temporary, "bundle");
     const exe = "PiWorkbench.exe";
     await mkdir(bundle);
-    await run(compiler, ["/nologo", "/target:winexe", "/codepage:65001", `/out:${join(bundle, exe)}`,
+    const icon = join(temporary, "pi-workbench.ico");
+    await writeFile(icon, createWorkbenchIcon());
+    await run(compiler, ["/nologo", "/target:winexe", "/codepage:65001", `/out:${join(bundle, exe)}`, `/win32icon:${icon}`,
       "/reference:System.Windows.Forms.dll", "/reference:System.Drawing.dll", "/reference:System.Configuration.dll",
       "/reference:System.Web.Extensions.dll", fileURLToPath(new URL("./launcher-windows.cs", import.meta.url)),
     ], { windowsHide: true });
@@ -61,6 +64,7 @@ $path = Join-Path $desktop 'Pi Workbench.lnk'
 $shell = New-Object -ComObject WScript.Shell
 $shortcut = $shell.CreateShortcut($path)
 $shortcut.TargetPath = $env:PI_WORKBENCH_SHORTCUT_TARGET
+$shortcut.IconLocation = $shortcut.TargetPath + ',0'
 $shortcut.WorkingDirectory = Split-Path -LiteralPath $shortcut.TargetPath
 $shortcut.Description = 'Pi Workbench'
 $shortcut.Save()

@@ -1,3 +1,4 @@
+import { trackBrowserPage } from "./browser-presence.js";
 import { createForkView } from "./fork-view.js";
 import { createTreeView } from "./tree-view.js";
 import { createCommandMenu } from "./command-menu.js";
@@ -5,6 +6,7 @@ import { createCompletionSound } from "./completion-sound.js";
 import { createDeleteView } from "./delete-view.js";
 import { createExtensionsView } from "./extensions-view.js";
 import { createLiveUpdates } from "./live-updates.js";
+import { readLocalAccessToken } from "./local-access.js";
 import { renderMarkdown } from "./markdown-view.js";
 import { createModelPicker } from "./model-picker.js";
 import { createPromptHistory } from "./prompt-history.js";
@@ -58,7 +60,7 @@ const tokenPattern = /^[a-f0-9]{64}$/;
 const storageKey = "pi.web-chat-token";
 const linkToken = location.hash.slice(1);
 let rememberToken = tokenPattern.test(linkToken);
-let token = rememberToken ? linkToken : "";
+let token = rememberToken ? linkToken : await readLocalAccessToken();
 if (!token) {
   try { token = localStorage.getItem(storageKey) ?? ""; } catch { /* Browser storage may be disabled. */ }
 }
@@ -598,7 +600,7 @@ async function refreshState() {
     }
     if (response.status === 403 || response.status === 503 || response.status === 409) {
       retry = response.status !== 403;
-      connectionStatus = retry ? "正在切换会话" : "链接无效，请在 Pi 中运行 /web-chat";
+      connectionStatus = retry ? "正在切换会话" : "无法连接本机工作台，请重新打开工作台地址";
       connected = false;
       canSend = false;
     } else {
@@ -1050,5 +1052,7 @@ sessionList.addEventListener("click", async (event) => {
   }
 });
 
-if (tokenPattern.test(token)) requestPoll();
-else status.textContent = "首次访问请在 Pi 中运行 /web-chat，授权此浏览器";
+if (tokenPattern.test(token)) {
+  trackBrowserPage(token);
+  requestPoll();
+} else status.textContent = "无法连接本机工作台，请确认服务正在运行并刷新页面";

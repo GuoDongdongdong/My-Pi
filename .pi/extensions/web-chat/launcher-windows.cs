@@ -8,15 +8,18 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-internal sealed class WorkbenchLauncher : Form
+internal sealed class WorkbenchLauncher : ApplicationContext
 {
-    private readonly Label status;
-    private readonly Button browserButton;
+    private readonly Control ui = new Control();
+    private readonly System.Windows.Forms.Timer idle = new System.Windows.Forms.Timer();
+    private readonly ContextMenuStrip menu = new ContextMenuStrip();
+    private readonly Icon icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+    private readonly NotifyIcon tray;
+    private readonly ToolStripItem browser;
     private Process service;
     private string startupError;
     private bool ready;
     private bool quitting;
-    private bool mayClose;
 
     [STAThread]
     private static void Main()
@@ -26,27 +29,28 @@ internal sealed class WorkbenchLauncher : Form
         bool first;
         using (var instance = new Mutex(true, @"Local\PiWorkbenchLauncher", out first))
         {
-            if (first) Application.Run(new WorkbenchLauncher());
-            else OpenBrowser();
+            if (!first)
+            {
+                OpenBrowser();
+                return;
+            }
+            using (var launcher = new WorkbenchLauncher())
+            {
+                if (launcher.StartService()) Application.Run(launcher);
+            }
         }
     }
 
     private WorkbenchLauncher()
     {
-        Text = "Pi 工作台";
-        ClientSize = new Size(390, 120);
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        MaximizeBox = false;
-        StartPosition = FormStartPosition.CenterScreen;
-        AutoScaleMode = AutoScaleMode.Dpi;
-
-        status = new Label { Text = "正在启动工作台…", AutoSize = true, Location = new Point(16, 18) };
-        browserButton = new Button { Text = "在浏览器中打开", Enabled = false, Bounds = new Rectangle(16, 62, 164, 34) };
-        var quitButton = new Button { Text = "退出工作台", Bounds = new Rectangle(190, 62, 138, 34) };
-        browserButton.Click += delegate { OpenBrowserAsync(); };
-        quitButton.Click += delegate { Close(); };
-        Controls.AddRange(new Control[] { status, browserButton, quitButton });
-        Shown += delegate { StartService(); };
+        // A hidden handle lets output callbacks update the tray on the UI thread.
+        ui.CreateControl();
+        browser = menu.Items.Add("打开 Pi 工作台", null, delegate { OpenBrowserAsync(); });
+        browser.Enabled = false;
+        menu.Items.Add("退出工作台", null, delegate { StopService(); });
+        tray = new NotifyIcon { Icon = icon, Text = "正在启动 Pi 工作台…", ContextMenuStrip = menu, Visible = true };
+        tray.DoubleClick += delegate { if (browser.Enabled) OpenBrowserAsync(); };
+        idle.Tick += delegate { StopService(); };
     }
 
     private static ProcessStartInfo StartInfo(string mode)
@@ -71,16 +75,17 @@ internal sealed class WorkbenchLauncher : Form
 
     private static string Quote(string value)
     {
-        // These are Windows file paths, which cannot contain quotes. Double any trailing backslashes.
+        // Windows paths cannot contain quotes; double trailing backslashes before the closing quote.
         var trimmed = value.TrimEnd('\\');
         return "\"" + trimmed + new string('\\', 2 * (value.Length - trimmed.Length)) + "\"";
     }
 
-    private void StartService()
+    private bool StartService()
     {
         try
         {
             var info = StartInfo("app");
+            info.EnvironmentVariables["PI_WORKSPACE_EXIT_WITH_BROWSER"] = "1";
             info.RedirectStandardInput = true;
             info.RedirectStandardOutput = true;
             info.StandardOutputEncoding = Encoding.UTF8;
@@ -97,39 +102,57 @@ internal sealed class WorkbenchLauncher : Form
             service = child;
             child.BeginOutputReadLine();
             child.EnableRaisingEvents = true;
+            return true;
         }
         catch (Exception error)
         {
-            if (service != null) service.StandardInput.Close();
             ShowError(error.Message);
-            mayClose = true;
-            Close();
+            return false;
         }
     }
 
     private void Receive(string line)
     {
         if (quitting) return;
-        if (line == "PI_WORKSPACE_READY" && !ready)
+        switch (line)
         {
-            ready = true;
-            status.Text = "工作台正在运行：localhost:3142";
-            browserButton.Enabled = true;
-            OpenBrowserAsync();
+            case "PI_WORKSPACE_READY":
+                // Give the default browser time to start, or an existing page time to reconnect after /reload.
+                StartIdleTimer(30000);
+                tray.Text = "Pi 工作台：localhost:3142";
+                browser.Enabled = true;
+                if (!ready) OpenBrowserAsync();
+                ready = true;
+                return;
+            case "PI_WORKSPACE_BROWSER_OPEN":
+                idle.Stop();
+                return;
+            case "PI_WORKSPACE_BROWSER_CLOSED":
+                // A reload or navigation closes the old connection before the new one opens.
+                StartIdleTimer(5000);
+                return;
+            case "PI_WORKSPACE_RESTARTING":
+                idle.Stop();
+                browser.Enabled = false;
+                return;
         }
-        else if (line.StartsWith("PI_WORKSPACE_ERROR:", StringComparison.Ordinal))
-        {
-            try { startupError = new JavaScriptSerializer().Deserialize<string>(line.Substring("PI_WORKSPACE_ERROR:".Length)); }
-            catch (ArgumentException) { /* Keep the default startup error. */ }
-            catch (InvalidOperationException) { /* Keep the default startup error. */ }
-        }
+        if (!line.StartsWith("PI_WORKSPACE_ERROR:", StringComparison.Ordinal)) return;
+        try { startupError = new JavaScriptSerializer().Deserialize<string>(line.Substring("PI_WORKSPACE_ERROR:".Length)); }
+        catch (ArgumentException) { /* Keep the default startup error. */ }
+        catch (InvalidOperationException) { /* Keep the default startup error. */ }
+    }
+
+    private void StartIdleTimer(int milliseconds)
+    {
+        idle.Stop();
+        idle.Interval = milliseconds;
+        idle.Start();
     }
 
     private void OnUiThread(Action action)
     {
-        // Windows can dispose the window while a redirected output callback is pending.
-        try { BeginInvoke(action); }
-        catch (InvalidOperationException) { }
+        try { ui.BeginInvoke(action); }
+        catch (InvalidOperationException) { /* The application is already exiting. */ }
     }
 
     private static void OpenBrowserAsync()
@@ -141,28 +164,23 @@ internal sealed class WorkbenchLauncher : Form
     {
         try
         {
-            using (var browser = Process.Start(StartInfo("link")))
+            using (var child = Process.Start(StartInfo("link")))
             {
-                browser.WaitForExit();
-                if (browser.ExitCode != 0) ShowError("未能打开浏览器。请确认工作台已启动，或重试「在浏览器中打开」。");
+                child.WaitForExit();
+                if (child.ExitCode != 0) ShowError("未能打开浏览器，请确认工作台已启动。");
             }
         }
         catch (Exception error) { ShowError(error.Message); }
     }
 
-    protected override void OnFormClosing(FormClosingEventArgs args)
+    private void StopService()
     {
-        base.OnFormClosing(args);
-        if (mayClose || service == null || args.CloseReason == CloseReason.WindowsShutDown) return;
-        args.Cancel = true;
         if (quitting) return;
-        if (ready && MessageBox.Show(this, "退出会停止正在运行的会话。已保存的历史不会被删除。", "退出 Pi 工作台？",
-            MessageBoxButtons.OKCancel, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
-        if (service == null) return;
         quitting = true;
-        status.Text = "正在关闭工作台…";
-        browserButton.Enabled = false;
-        // EOF is also delivered when Windows closes the launcher's process handles.
+        idle.Stop();
+        browser.Enabled = false;
+        tray.Text = "正在退出 Pi 工作台…";
+        // EOF shuts down the host and its active workers.
         service.StandardInput.Close();
     }
 
@@ -170,9 +188,27 @@ internal sealed class WorkbenchLauncher : Form
     {
         service.Dispose();
         service = null;
+        idle.Stop();
         if (!quitting) ShowError(startupError ?? (ready ? "本地服务已停止，请重新打开工作台。" : "无法启动工作台，请确认 3142 端口空闲且项目可用。"));
-        mayClose = true;
-        Close();
+        ExitThread();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            if (service != null)
+            {
+                if (!quitting) service.StandardInput.Close();
+                service.Dispose();
+            }
+            tray.Dispose();
+            icon.Dispose();
+            idle.Dispose();
+            menu.Dispose();
+            ui.Dispose();
+        }
+        base.Dispose(disposing);
     }
 
     private static void ShowError(string message)

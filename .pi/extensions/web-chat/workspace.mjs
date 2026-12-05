@@ -118,8 +118,11 @@ async function runHost(executable, host, signal) {
           if (process.stdout.isTTY) console.log(`首次配对链接（请勿分享）：${record.message.slice("PI_WORKSPACE_URL:".length)}`);
           console.log(`Pi 工作台：${origin}`);
         }
+      } else if (ready && mode === "app" && (record.message === "PI_WORKSPACE_BROWSER_OPEN" || record.message === "PI_WORKSPACE_BROWSER_CLOSED")) {
+        if (!restart) console.log(record.message);
       } else if (ready && record.message === "PI_WORKSPACE_RESTART") {
         restart = true;
+        if (mode === "app" && process.env.PI_WORKSPACE_EXIT_WITH_BROWSER === "1") console.log("PI_WORKSPACE_RESTARTING");
         shutdown();
       } else if (record.message.startsWith("PI_WORKSPACE_ERROR:")) {
         const message = record.message.slice("PI_WORKSPACE_ERROR:".length);
