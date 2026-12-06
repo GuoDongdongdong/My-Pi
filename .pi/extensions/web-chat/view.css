@@ -142,6 +142,8 @@ input[type="search"], .question-custom textarea, #tree-summary-instructions {
 .message.note { border-inline-start: 2px solid var(--line); }
 .message.selected { outline: 2px solid var(--accent); outline-offset: 2px; }
 .message-label { font: 500 .8rem/1.5 var(--mono), system-ui; color: var(--muted); }
+.message-actions { display: flex; align-items: center; justify-content: flex-end; gap: .35rem; color: var(--muted); font-size: .75rem; }
+.message-copy { display: grid; place-items: center; width: 2.75rem; padding: 0; }
 .reply-metrics { margin-block-start: .55rem; color: var(--muted); font: .75rem/1.55 var(--mono); overflow-wrap: anywhere; }
 .block { margin: .35rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .markdown { white-space: normal; }
@@ -231,6 +233,7 @@ dialog::backdrop { background: var(--scrim); }
 .share-actions a { color: var(--accent); }
 #session-search, #model-search { margin-top: .6rem; }
 #sessions, #model-options { display: grid; gap: .35rem; margin-top: .6rem; padding: 3px; }
+#sessions { grid-template-columns: minmax(0, 1fr); }
 #sessions, #model-options { overflow-y: auto; scrollbar-width: thin; overscroll-behavior-y: contain; }
 #tree-dialog { width: min(44rem, calc(100vw - 2rem)); }
 #tree-help, #tree-feedback, #fork-help, #fork-feedback { color: var(--muted); font-size: .875rem; }
@@ -267,8 +270,8 @@ dialog::backdrop { background: var(--scrim); }
 @media (prefers-reduced-motion: reduce) {
   .session-working { animation: none; }
 }
-.session-summary { display: grid; flex: 1; min-width: 0; gap: .15rem; }
-.session-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-summary { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-width: 0; gap: .15rem; }
+.session-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-meta { color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
 .session-badge { flex: none; color: var(--accent); font-size: .75rem; font-weight: 650; white-space: nowrap; }
 .session-badge[data-state="finished"] { color: light-dark(#346047, #a4cdb0); }

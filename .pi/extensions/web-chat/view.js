@@ -18,6 +18,7 @@ import { createWorkspaceView } from "./workspace-view.js";
 
 const status = document.querySelector("#status");
 const messages = document.querySelector("#messages");
+const messageCopyActions = document.querySelector("#message-copy-actions");
 const empty = document.querySelector("#empty");
 const activity = document.querySelector("#activity");
 const activityText = document.querySelector("#activity-text");
@@ -270,6 +271,26 @@ function messageRow(message, round) {
     }
   }
   if (message.replyMetrics) updateReplyMetrics(row, message.replyMetrics);
+  if ((message.role === "user" || message.role === "assistant") && message.blocks.some((block) => block.type === "text" && block.text)) {
+    const actions = messageCopyActions.content.firstElementChild.cloneNode(true);
+    const button = actions.querySelector("button");
+    const feedback = actions.querySelector("[role=status]");
+    button.title = message.role === "user" ? "复制提问" : "复制回复";
+    button.setAttribute("aria-label", button.title);
+    let resetFeedback;
+    button.addEventListener("click", async () => {
+      const text = row === liveRow ? liveText : message.blocks.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        feedback.textContent = "已复制";
+      } catch {
+        feedback.textContent = "复制失败，请手动选择正文复制";
+      }
+      clearTimeout(resetFeedback);
+      resetFeedback = setTimeout(() => { feedback.textContent = ""; }, 2500);
+    });
+    row.append(actions);
+  }
   return row;
 }
 
@@ -285,7 +306,7 @@ function updateReplyMetrics(row, text) {
     const footer = document.createElement("footer");
     footer.className = "reply-metrics";
     footer.textContent = text;
-    row.append(footer);
+    row.insertBefore(footer, row.querySelector(".message-actions"));
   }
 }
 
@@ -485,7 +506,7 @@ function updateLive(message) {
   if (liveRow) {
     if (text === liveText && round === liveRound) return false;
     if (round !== liveRound) liveRow.firstElementChild.textContent = messageLabel(message, round);
-    if (text !== liveText) renderMarkdown(liveRow.lastElementChild, text);
+    if (text !== liveText) renderMarkdown(liveRow.querySelector(".block"), text);
   } else {
     liveRow = messageRow({ ...message, blocks: [{ type: "text", text }] }, round);
     messages.append(liveRow);
