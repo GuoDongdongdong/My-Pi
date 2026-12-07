@@ -409,11 +409,11 @@ function updateIndex() {
     const excerpt = document.createElement("span");
     excerpt.className = "question-preview";
     excerpt.textContent = preview;
-    button.append(number, excerpt);
     if (favorites.has(row.message.id)) {
       button.append(favoriteIcon.cloneNode(true));
       button.setAttribute("aria-label", `第 ${row.round} 轮，已收藏：${preview}`);
     }
+    button.append(number, excerpt);
     button.title = preview;
     if (row === selected) button.setAttribute("aria-current", "true");
     items.append(button);

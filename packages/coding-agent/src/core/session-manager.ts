@@ -40,6 +40,7 @@ import {
 } from "./messages.ts";
 export const CURRENT_SESSION_VERSION = 3;
 
+// jelly 会话hdr
 export interface SessionHeader {
 	type: "session";
 	version?: number; // v1 sessions don't have this
