@@ -15,7 +15,7 @@ import { startRpcWorker } from "./workspace-rpc.ts";
 
 type Dialog = Extract<RpcExtensionUIRequest, { method: "select" | "input" | "confirm" | "editor" }>;
 
-export function createWorkspaceWorker(id: string, cli: string, cwd: string, args: string[], onClose: () => void, common: Pick<ChatRoutes, "codexQuota" | "listSessions">, forkSession: (file: string, parent: string | null) => Promise<string>) {
+export function createWorkspaceWorker(id: string, cli: string, cwd: string, args: string[], onClose: () => void, codexQuota: ChatRoutes["codexQuota"], forkSession: (file: string, parent: string | null) => Promise<string>) {
 	let running = false;
 	let completionId: string | undefined;
 	let completedAt: number | undefined;
@@ -60,14 +60,14 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 	const displayName = () => name || firstPrompt || "新会话";
 
 	const routes: ChatRoutes = {
-		...common,
+		codexQuota,
 		sessionId: id,
 		subscribe: updates.subscribe,
 		async snapshot(knownLeaf) {
 			await refresh();
 			const tool = [...activeTools.values()].at(-1);
 			return {
-				workspace: true, sessionId: id, name: displayName(), leaf, busy: busy(), question, usage, notice, completionId, completedAt,
+				sessionId: id, name: displayName(), leaf, busy: busy(), question, usage, notice, completionId, completedAt,
 				activitySince: busy() ? activitySince : undefined,
 				compaction: compaction.status,
 				activity: sharing ? "正在分享会话" : compacting || compaction.running ? "正在压缩上下文" : tool ? `正在运行工具：${tool}`
@@ -77,8 +77,7 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 				history: knownLeaf === leaf ? undefined : history,
 			};
 		},
-		switchSession: async () => 409,
-		listCommands: async () => webCommands((await client.request({ type: "get_commands" })).data.commands.filter(({ name }) => name !== "web-chat" && name !== shareRpcCommand && name !== treeRpcCommand))
+		listCommands: async () => webCommands((await client.request({ type: "get_commands" })).data.commands.filter(({ name }) => name !== shareRpcCommand && name !== treeRpcCommand))
 			.map((item) => item.name === "reload" ? { name: "reload", description: "确认后重启独立工作台" } : item),
 		async listExtensions() {
 			try {
@@ -413,7 +412,7 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 			}
 			const { commands } = (await client.request({ type: "get_commands" })).data;
 			const item = webCommands(commands).find(({ name }) => name === key);
-			if (item?.terminal || key === "web-chat") return { status: 400, message: `/${key} 不适用于独立工作台。` };
+			if (item?.terminal) return { status: 400, message: `/${key} 不适用于独立工作台。` };
 			const registered = commands.find(({ name }) => name === key);
 			if (!registered) return { status: 404, message: `未找到命令 /${key}。` };
 			// Extension commands dispatch before Pi checks streaming/compaction; skills and templates need the prompt path.

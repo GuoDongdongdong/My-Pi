@@ -1,5 +1,5 @@
 export function createWorkspaceView(headers, onSelect, onFeedback, onSessions) {
-  let enabled = false;
+  let initialized = false;
   let loading = false;
   let nextRefresh = 0;
   let listVersion = 0;
@@ -28,12 +28,10 @@ export function createWorkspaceView(headers, onSelect, onFeedback, onSessions) {
   }
 
   return {
-    get enabled() { return enabled; },
     get selected() { return selected; },
-    enable() {
-      if (enabled) return;
-      enabled = true;
-      document.querySelector("#question-switch").hidden = false;
+    restoreSelection() {
+      if (initialized) return;
+      initialized = true;
       try { select(sessionStorage.getItem("pi.workspace-session") || undefined); } catch { /* No remembered selection. */ }
     },
     async restore(id) {
@@ -66,7 +64,7 @@ export function createWorkspaceView(headers, onSelect, onFeedback, onSessions) {
       onSessions(sessions);
     },
     tick() {
-      if (!enabled || loading || Date.now() < nextRefresh) return;
+      if (loading || Date.now() < nextRefresh) return;
       loading = true;
       const version = listVersion;
       void request().then((result) => {

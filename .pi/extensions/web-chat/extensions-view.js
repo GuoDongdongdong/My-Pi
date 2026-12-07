@@ -48,8 +48,7 @@ export function createExtensionsView(headers) {
     }
   }
 
-  return (next, workspace) => {
-    panel.hidden = !workspace;
+  return (next) => {
     if (session === next) return;
     session = next;
     pending?.abort();

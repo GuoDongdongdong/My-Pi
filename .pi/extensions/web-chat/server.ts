@@ -10,26 +10,23 @@ import type { ShareRecord } from "./share-record.ts";
 import type { ShareMode, ShareResult } from "./share.ts";
 import type { CommandResult, WebCommand } from "./slash-commands.ts";
 
-const defaultPort = 3141;
+const defaultPort = 3142;
 const maxBodyBytes = 64 * 1024;
 
 export type ChatRoutes = {
 	sessionId: string;
 	snapshot: (knownLeaf: string | null) => object | Promise<object>;
 	subscribe: (listener: () => void) => () => void;
-	listSessions: () => Promise<object[]>;
-	switchSession: (id: string) => Promise<204 | 404 | 409 | 422>;
 	answerQuestion: (body: string) => 204 | 400 | 409;
-	abort?: () => Promise<boolean>;
-	steer?: (prompt: string) => Promise<"queued" | "handled" | "busy">;
+	abort: () => Promise<boolean>;
+	steer: (prompt: string) => Promise<"queued" | "handled" | "busy">;
 	codexQuota: () => Promise<CodexQuota>;
 	fork: (leaf: string, target: string) => Promise<ForkResult>;
 	tree: () => ReturnType<typeof describeTree> | Promise<ReturnType<typeof describeTree>>;
 	switchTree: (navigation: TreeNavigation) => Promise<TreeResult>;
 	share: (leaf: string, mode: ShareMode) => Promise<ShareResult>;
 	shareRecord: () => Promise<ShareRecord | undefined>;
-	deleteSession?: (leaf: string) => Promise<DeleteResult>;
-	listExtensions?: () => Promise<{ paths: string[]; complete: boolean }>;
+	listExtensions: () => Promise<{ paths: string[]; complete: boolean }>;
 	listCommands: () => WebCommand[] | Promise<WebCommand[]>;
 	command: (input: string) => Promise<CommandResult>;
 	submit: (prompt: string) => boolean | Promise<boolean>;
@@ -46,9 +43,7 @@ export type WorkspaceRoutes = {
 	browserPresence?: (open: boolean) => void;
 };
 
-export type ChatServer = Awaited<ReturnType<typeof startServer>>;
-
-export async function startServer(token: string, workspace?: WorkspaceRoutes, port = defaultPort) {
+export async function startServer(token: string, workspace: WorkspaceRoutes, port = defaultPort) {
 	const address = `localhost:${port}`;
 	const origin = `http://${address}`;
 	const assets = new Map(
@@ -84,8 +79,7 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 			].map(async ([path, file, type]) => [path, { body: await readFile(new URL(file, import.meta.url)), type }] as const),
 		),
 	);
-	const instance = workspace ? randomUUID() : undefined;
-	let routes: ChatRoutes | undefined;
+	const instance = randomUUID();
 	let pendingWrites = 0;
 	let browserPages = 0;
 	let restarting = false;
@@ -109,11 +103,7 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 	});
 	return {
 		url: `${origin}/#${token}`,
-		bind(next: ChatRoutes | undefined) {
-			routes = next;
-		},
 		close() {
-			routes = undefined;
 			server.close();
 			server.closeAllConnections();
 		},
@@ -136,7 +126,7 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 		}
 		if (req.headers.authorization !== `Bearer ${token}`) return res.writeHead(403).end();
 		if (req.method === "GET" && url.pathname === "/browser-presence") {
-			const notify = workspace?.browserPresence;
+			const notify = workspace.browserPresence;
 			if (!notify) return res.writeHead(204).end();
 			res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
 			res.write(": open\n\n");
@@ -153,7 +143,7 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 		if (url.pathname.startsWith("/api/observability/")) {
 			return req.method === "GET" ? serveObservability(url, res) : res.writeHead(405).end();
 		}
-		if (workspace && req.method === "POST" && url.pathname === "/restart") {
+		if (req.method === "POST" && url.pathname === "/restart") {
 			if (req.headers.origin !== origin) return res.writeHead(403).end();
 			const restart = !restarting && pendingWrites === 0 ? workspace.restart() : undefined;
 			if (!restart) return json(res, { error: "还有会话在工作或等待回答，请等全部空闲后再重启。" }, 409);
@@ -165,7 +155,7 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 		if (restarting && req.method === "GET" && url.pathname === "/state" && url.searchParams.has("session")) {
 			return res.writeHead(503).end();
 		}
-		const write = workspace && (req.method === "POST" || req.method === "DELETE");
+		const write = req.method === "POST" || req.method === "DELETE";
 		if (!write) return sessionRoute(req, res, url);
 		if (req.headers.origin !== origin) return res.writeHead(403).end();
 		if (restarting) return res.writeHead(409).end();
@@ -179,11 +169,9 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 
 	async function sessionRoute(req: IncomingMessage, res: ServerResponse, url: URL) {
 		const id = url.searchParams.get("session");
-		if (workspace && url.pathname === "/workspace") {
+		if (url.pathname === "/workspace") {
 			if (req.method === "GET") return json(res, { sessions: await workspace.list() });
-			if ((req.method !== "POST" && req.method !== "DELETE") || req.headers.origin !== origin) {
-				return res.writeHead(403).end();
-			}
+			if (req.method !== "POST" && req.method !== "DELETE") return res.writeHead(403).end();
 			if (req.method === "DELETE") return res.writeHead(id ? await workspace.stop(id) : 400).end();
 			try {
 				const opened = await workspace.open(id ?? undefined);
@@ -192,30 +180,23 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 				return json(res, { error: error instanceof Error ? error.message : "无法打开会话。" }, 422);
 			}
 		}
-		if (workspace && req.method === "GET" && url.pathname === "/session") {
+		if (req.method === "GET" && url.pathname === "/session") {
 			if (!id) return res.writeHead(400).end();
 			const result = await workspace.previewDelete(id);
 			return result.status === 200 ? json(res, { name: result.name, leaf: result.leaf }) : json(res, { error: result.error }, result.status);
 		}
 		if (req.method === "DELETE" && url.pathname === "/session") {
-			if (req.headers.origin !== origin) return res.writeHead(403).end();
 			const leaf = url.searchParams.get("leaf");
 			if (!id || leaf === null) return res.writeHead(400).end();
-			if (!workspace && id !== routes?.sessionId) return res.writeHead(409).end();
-			const result = workspace ? await workspace.deleteSession(id, leaf) : await routes?.deleteSession?.(leaf);
-			if (!result) return res.writeHead(404).end();
+			const result = await workspace.deleteSession(id, leaf);
 			return result.status === 204 ? res.writeHead(204).end() : json(res, { error: result.error }, result.status);
 		}
-		const current = workspace ? (id ? workspace.get(id) : undefined) : routes;
-		if (!current) {
-			if (workspace && req.method === "GET" && url.pathname === "/state" && id === null) return json(res, { workspace: true, instance });
-			return res.writeHead(workspace ? 404 : 503).end();
-		}
-		const isCurrent = () => workspace ? workspace.get(current.sessionId) === current : routes === current;
-		const matchingSession = id === current.sessionId;
+		if (req.method === "GET" && url.pathname === "/state" && id === null) return json(res, { workspace: true, instance });
+		const current = id ? workspace.get(id) : undefined;
+		if (!current) return res.writeHead(404).end();
+		const isCurrent = () => workspace.get(current.sessionId) === current;
 		if (req.method === "GET") {
 			if (url.pathname === "/events") {
-				if (!matchingSession) return res.writeHead(409).end();
 				res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
 				const update = () => {
 					if (!isCurrent()) return res.end();
@@ -229,45 +210,34 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 				return;
 			}
 			if (url.pathname === "/state") {
-				const state = await current.snapshot(matchingSession ? url.searchParams.get("leaf") : null);
+				const state = await current.snapshot(url.searchParams.get("leaf"));
 				return isCurrent() ? json(res, state) : res.writeHead(409).end();
 			}
-			if (url.pathname === "/sessions") {
-				const sessions = await current.listSessions();
-				return isCurrent() ? json(res, sessions) : res.writeHead(409).end();
-			}
 			if (url.pathname === "/codex-quota") {
-				if (!matchingSession) return res.writeHead(409).end();
 				const quota = await current.codexQuota();
 				return isCurrent() ? json(res, quota) : res.writeHead(409).end();
 			}
-			if (url.pathname === "/extensions" && current.listExtensions) {
-				if (!matchingSession) return res.writeHead(409).end();
+			if (url.pathname === "/extensions") {
 				const result = await current.listExtensions();
 				return isCurrent() ? json(res, result) : res.writeHead(409).end();
 			}
 			if (url.pathname === "/share") {
-				if (!matchingSession) return res.writeHead(409).end();
 				const record = await current.shareRecord();
 				return isCurrent() ? json(res, { record }) : res.writeHead(409).end();
 			}
 			if (url.pathname === "/tree") {
-				if (!matchingSession) return res.writeHead(409).end();
 				const result = await current.tree();
 				return isCurrent() ? json(res, result) : res.writeHead(409).end();
 			}
 			if (url.pathname === "/commands") {
-				return matchingSession ? json(res, await current.listCommands()) : res.writeHead(409).end();
+				return json(res, await current.listCommands());
 			}
 			return res.writeHead(404).end();
 		}
-		if (req.method !== "POST" || !["/prompt", "/steer", "/switch", "/command", "/answer-question", "/abort", "/share", "/tree", "/fork"].includes(url.pathname)) {
+		if (req.method !== "POST" || !["/prompt", "/steer", "/command", "/answer-question", "/abort", "/share", "/tree", "/fork"].includes(url.pathname)) {
 			return res.writeHead(405).end();
 		}
-		if (req.headers.origin !== origin) return res.writeHead(403).end();
-		if (!matchingSession) return res.writeHead(409).end();
 		if (url.pathname === "/abort") {
-			if (!current.abort) return res.writeHead(404).end();
 			return res.writeHead(await current.abort() ? 204 : 409).end();
 		}
 		const length = req.headers["content-length"];
@@ -281,7 +251,6 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 		// An in-flight request for the outgoing session cannot operate on the replacement session.
 		if (!isCurrent()) return res.writeHead(409).end();
 		if (url.pathname === "/answer-question") return res.writeHead(current.answerQuestion(body)).end();
-		if (url.pathname === "/switch") return res.writeHead(await current.switchSession(body)).end();
 		if (url.pathname === "/fork") {
 			const leaf = url.searchParams.get("leaf");
 			if (leaf === null || !/^[a-zA-Z0-9_-]{1,128}$/.test(leaf) || !/^[a-zA-Z0-9_-]{1,128}$/.test(body)) return res.writeHead(400).end();
@@ -308,7 +277,6 @@ export async function startServer(token: string, workspace?: WorkspaceRoutes, po
 		}
 		try {
 			if (url.pathname === "/steer") {
-				if (!current.steer) return res.writeHead(404).end();
 				const disposition = await current.steer(body);
 				if (disposition === "busy") return res.writeHead(409).end();
 				return json(res, { disposition }, 202);

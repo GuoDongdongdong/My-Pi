@@ -119,11 +119,9 @@ let switchingHere = false;
 let openingWorkspace = false;
 let lastNotice;
 let connected = false;
-let listing;
 let sessions = [];
 let historyLoaded = false;
 let sessionListSignature;
-let terminalSession;
 let loadingDeletePreview;
 const seenCompletions = new Map();
 const playCompletion = createCompletionSound();
@@ -134,14 +132,14 @@ const workspace = createWorkspaceView(headers, () => {
   if (workspace.selected && mobile.matches) sessionRail.open = false;
   canSend = canSteer = canAbort = stopping = false;
   updateQuestion(undefined, sessionId);
-  updateExtensions(undefined, workspace.enabled);
+  updateExtensions(undefined);
   activity.hidden = true;
   followUpdates(workspace.selected);
   renderSessions();
   requestPoll();
   updateControls();
 }, (message) => { error.textContent = message; }, (items) => {
-  if (!connected || listing) return;
+  if (!connected) return;
   if (items) {
     for (const item of items) playCompletion(item);
     sessions = items;
@@ -157,7 +155,7 @@ const workspace = createWorkspaceView(headers, () => {
   }
 });
 const treeView = createTreeView(headers, endpoint,
-  (id) => sessionId === id && (!workspace.enabled || workspace.selected === id), (draft) => {
+  (id) => sessionId === id && workspace.selected === id, (draft) => {
     if (draft !== undefined) {
       promptHistory.reset();
       promptInput.value = draft;
@@ -166,15 +164,14 @@ const treeView = createTreeView(headers, endpoint,
     requestPoll();
   });
 const forkView = createForkView(headers, endpoint,
-  (id) => sessionId === id && (!workspace.enabled || workspace.selected === id), (source, { id, draft }) => {
-    if (workspace.enabled && workspace.selected !== source) return;
-    if (!workspace.enabled && sessionId !== source && sessionId !== id && sessionId !== undefined) return;
+  (id) => sessionId === id && workspace.selected === id, (source, { id, draft }) => {
+    if (workspace.selected !== source) return;
     if (sessionId === id) {
       if (!promptInput.value) promptInput.value = draft;
     } else {
       drafts.set(id, draft);
     }
-    if (workspace.enabled) workspace.selectFork(id);
+    workspace.selectFork(id);
     canSend = false;
     updateControls();
     requestPoll();
@@ -188,12 +185,7 @@ const confirmDelete = createDeleteView(headers, (target) => target.fromList || (
     }
     drafts.delete(id);
     seenCompletions.delete(id);
-    if (workspace.enabled) workspace.forget(id);
-    else {
-      sessions = sessions.filter((session) => session.id !== id);
-      if (terminalSession?.id === id) terminalSession = undefined;
-      renderSessions();
-    }
+    workspace.forget(id);
     sessionFeedback.textContent = "";
     requestPoll();
   });
@@ -224,7 +216,7 @@ async function abortRun() {
   }
 }
 document.querySelector("#question-switch").addEventListener("click", () => {
-  if (!workspace.enabled || picker.open) return;
+  if (picker.open) return;
   picker.append(sessionContent);
   picker.showModal();
   sessionSearch.focus();
@@ -437,7 +429,7 @@ function findJumpRow(id) {
 }
 
 function activeJumpSession() {
-  return !workspace.enabled || workspace.selected === sessionId ? sessionId : undefined;
+  return workspace.selected === sessionId ? sessionId : undefined;
 }
 
 function recordJump(id) {
@@ -617,7 +609,7 @@ function updateLive(message) {
 }
 
 function isRestartCommand() {
-  return workspace.enabled && connected && promptInput.value.trim() === "/reload";
+  return connected && promptInput.value.trim() === "/reload";
 }
 
 promptInput.addEventListener("input", updateControls);
@@ -631,7 +623,7 @@ function updateControls() {
     const stopLabel = ending ? "正在终止…" : "终止任务";
     if (button.textContent !== stopLabel) button.textContent = stopLabel;
   }
-  newSession.disabled = workspace.enabled ? !connected || openingWorkspace : !canSend || !canSubmit();
+  newSession.disabled = !connected || openingWorkspace;
   shareButton.disabled = !canSend || !canSubmit() || !leaf || rows.length === 0;
   renderSessions();
 }
@@ -663,10 +655,6 @@ function openDelete() {
 }
 
 async function openRowDelete(id) {
-  if (!workspace.enabled) {
-    if (id === sessionId) openDelete();
-    return;
-  }
   if (loadingDeletePreview) return;
   loadingDeletePreview = id;
   try {
@@ -711,12 +699,12 @@ async function refreshState() {
   let question;
   let controls;
   let retry = true;
-  const requested = workspace.enabled ? workspace.selected : sessionId;
+  const requested = workspace.selected;
   try {
     const query = requested === undefined ? "" : `?${new URLSearchParams({ session: requested, ...(requested === sessionId && leaf !== undefined ? { leaf } : {}) })}`;
     const response = await fetch(`/state${query}`, { headers, signal: AbortSignal.timeout(8000) });
-    if (workspace.enabled && requested !== workspace.selected) return 0;
-    if (workspace.enabled && requested && response.status === 404) {
+    if (requested !== workspace.selected) return 0;
+    if (requested && response.status === 404) {
       return await workspace.restore(requested);
     }
     if (response.status === 403 || response.status === 503 || response.status === 409) {
@@ -736,20 +724,17 @@ async function refreshState() {
           // Keep the fragment if this browser cannot remember the pairing.
         }
       }
-      if (state.workspace) workspace.enable();
-      if (workspace.enabled && workspace.selected !== state.sessionId) return 0;
+      workspace.restoreSelection();
+      if (workspace.selected !== state.sessionId) return 0;
       followUpdates(state.sessionId);
-      updateExtensions(state.sessionId, workspace.enabled);
+      updateExtensions(state.sessionId);
       const sessionChanged = sessionId !== state.sessionId;
-      if (sessionChanged) {
-        changeSession(state.sessionId);
-        if (!workspace.enabled && sessionRail.open) void loadLegacyHistory();
-      }
+      if (sessionChanged) changeSession(state.sessionId);
       sessionName = state.name;
       question = state.question;
       controls = state;
       connected = true;
-      canSend = sessionId !== undefined && !question && !state.busy && !state.waitingForTerminal && !state.switching;
+      canSend = sessionId !== undefined && !question && !state.busy;
       updateUsage(state.usage);
       if (state.notice !== lastNotice) {
         lastNotice = state.notice;
@@ -760,20 +745,11 @@ async function refreshState() {
       const liveChanged = updateLive(state.live);
       const compactionChanged = updateCompaction(state.compaction);
       playCompletion(state);
-      if (workspace.enabled) {
-        if (!document.hidden && !state.busy && state.completionId && seenCompletions.get(sessionId) !== state.completionId) {
-          seenCompletions.set(sessionId, state.completionId);
-          renderSessions();
-        }
-      } else {
-        const activityState = question ? "waiting" : state.busy ? "running" : "idle";
-        if (sessionChanged || terminalSession?.state !== activityState || terminalSession?.name !== state.name || terminalSession?.modified !== state.modified) {
-          terminalSession = { id: sessionId, name: state.name, state: activityState, modified: state.modified };
-          renderSessions();
-        }
+      if (!document.hidden && !state.busy && state.completionId && seenCompletions.get(sessionId) !== state.completionId) {
+        seenCompletions.set(sessionId, state.completionId);
+        renderSessions();
       }
       const progress = state.stopping ? "正在终止任务" : question ? "等待你的答复"
-        : state.waitingForTerminal ? "等待终端确认" : state.switching ? "正在切换会话"
         : state.activity ?? (state.busy ? "Pi 正在工作" : "");
       if (activityText.textContent !== progress) activityText.textContent = progress;
       activity.hidden = !progress;
@@ -787,7 +763,7 @@ async function refreshState() {
       else if (historyChanged || liveChanged || compactionChanged) followLatest();
     }
   } catch {
-    connectionStatus = "连接断开；若会话已切换，请重新运行 /web-chat";
+    connectionStatus = "与工作台的连接已断开，正在重试";
     connected = false;
     canSend = false;
   }
@@ -803,7 +779,7 @@ async function refreshState() {
   updateControls();
   if (!connected) {
     followUpdates(undefined);
-    updateExtensions(undefined, workspace.enabled);
+    updateExtensions(undefined);
     updateUsage(undefined);
     activity.hidden = true;
   }
@@ -865,7 +841,7 @@ async function submitPrompt() {
   const branchCommand = /^\/(tree|fork)(?:\s|$)/.exec(draft.trim())?.[1];
   if (branchCommand) {
     if (draft.trim() !== `/${branchCommand}`) error.textContent = `用法：/${branchCommand}`;
-    else if (!connected || !sessionId || (workspace.enabled && workspace.selected !== sessionId)) {
+    else if (!connected || !sessionId || workspace.selected !== sessionId) {
       error.textContent = "请先打开一场会话。";
     } else {
       commandMenu.close();
@@ -932,7 +908,7 @@ async function submitPrompt() {
   }
 }
 
-newSession.addEventListener("click", () => { void (workspace.enabled ? openWorkspace() : submitCommand("/new")); });
+newSession.addEventListener("click", () => { void openWorkspace(); });
 
 async function openWorkspace(id) {
   if (openingWorkspace) return false;
@@ -950,11 +926,11 @@ async function changeThinking(direction) {
     const response = await fetch(endpoint("command", target), {
       method: "POST", headers, body: `/thinking ${direction}`, signal: AbortSignal.timeout(5000),
     });
-    if (target !== sessionId || (workspace.enabled && workspace.selected !== target)) return;
+    if (target !== sessionId || workspace.selected !== target) return;
     if (response.ok) requestPoll();
     else if (response.status !== 409) error.textContent = "未能调整思考等级。";
   } catch {
-    if (target === sessionId && (!workspace.enabled || workspace.selected === target)) {
+    if (target === sessionId && workspace.selected === target) {
       error.textContent = "无法确认思考等级是否已调整。";
     }
   } finally {
@@ -963,8 +939,8 @@ async function changeThinking(direction) {
 }
 
 async function submitCommand(text, draft) {
-  if (!connected || switchingHere || sending.has(sessionId) || (workspace.enabled && workspace.selected !== sessionId)) return;
-  if (workspace.enabled && text.trim() === "/new") {
+  if (!connected || switchingHere || sending.has(sessionId) || workspace.selected !== sessionId) return;
+  if (text.trim() === "/new") {
     if (await openWorkspace() && promptInput.value === draft) promptInput.value = "";
     return;
   }
@@ -997,7 +973,7 @@ async function submitCommand(text, draft) {
     sending.delete(target);
     updateControls();
   }
-  if (target !== sessionId || (workspace.enabled && workspace.selected !== target)) return;
+  if (target !== sessionId || workspace.selected !== target) return;
   if (result?.action === "models") modelPicker.open(target, result);
   if (result?.action === "sessions") {
     sessionRail.open = true;
@@ -1016,26 +992,18 @@ function endpoint(action, target) {
 function renderSessions() {
   const filter = sessionSearch.value.trim().toLocaleLowerCase();
   const list = document.createDocumentFragment();
-  const currentId = workspace.enabled ? workspace.selected : sessionId;
-  let items = sessions;
-  if (!workspace.enabled && terminalSession) {
-    items = sessions.some(({ id }) => id === terminalSession.id)
-      ? sessions.map((item) => item.id === terminalSession.id
-        ? { ...item, state: terminalSession.state, modified: terminalSession.modified ?? item.modified } : item)
-      : [...sessions, terminalSession];
-    items.sort((a, b) => (b.modified ?? "").localeCompare(a.modified ?? ""));
-  }
-  const visible = items.filter(({ name }) => name.toLocaleLowerCase().includes(filter)).map((item) => ({
+  const currentId = workspace.selected;
+  const visible = sessions.filter(({ name }) => name.toLocaleLowerCase().includes(filter)).map((item) => ({
     ...item, badge: item.state === "waiting" || item.state === "running" ? item.state
       : item.completionId && item.completionId !== seenCompletions.get(item.id) ? "finished" : undefined,
   }));
   const currentDeletable = canDelete();
-  const listDeletable = connected && workspace.enabled && !switchingHere;
-  const signature = JSON.stringify([visible, items.length, currentId, switchingHere, currentDeletable,
+  const listDeletable = connected && !switchingHere;
+  const signature = JSON.stringify([visible, sessions.length, currentId, switchingHere, currentDeletable,
     listDeletable, !!filter, historyLoaded]);
   if (sessionListSignature === signature) return;
   sessionListSignature = signature;
-  sessionCount.textContent = String(items.length);
+  sessionCount.textContent = String(sessions.length);
   const focused = sessionList.contains(document.activeElement) ? document.activeElement : undefined;
   let restoreFocus;
   for (const session of visible) {
@@ -1084,7 +1052,7 @@ function renderSessions() {
     const busy = session.badge === "running" || session.badge === "waiting";
     const selected = session.id === currentId;
     remove.disabled = busy || (selected ? !currentDeletable : !listDeletable);
-    remove.title = busy ? "会话空闲后可删除" : !workspace.enabled && !selected ? "终端联动模式只能删除当前会话" : "删除会话";
+    remove.title = busy ? "会话空闲后可删除" : "删除会话";
     if (focused?.dataset.session === session.id) restoreFocus = button;
     if (focused?.dataset.deleteSession === session.id) restoreFocus = remove.disabled ? button : remove;
     row.append(button, remove);
@@ -1099,32 +1067,6 @@ function renderSessions() {
   if (focused && !switchingHere) (restoreFocus ?? sessionSearch).focus({ preventScroll: true });
 }
 
-async function loadLegacyHistory() {
-  listing?.abort();
-  const request = new AbortController();
-  listing = request;
-  sessionFeedback.textContent = "";
-  try {
-    const response = await fetch("/sessions", {
-      headers, signal: AbortSignal.any([request.signal, AbortSignal.timeout(17_000)]),
-    });
-    if (!response.ok) throw new Error();
-    const result = await response.json();
-    if (listing !== request) return;
-    listing = undefined;
-    sessions = result;
-    historyLoaded = true;
-    sessionFeedback.textContent = "";
-    renderSessions();
-  } catch {
-    if (listing !== request) return;
-    listing = undefined;
-    sessionFeedback.textContent = "未能读取历史会话，请折叠后重新展开。";
-  }
-}
-sessionRail.addEventListener("toggle", () => {
-  if (sessionRail.open && !workspace.enabled && connected) void loadLegacyHistory();
-});
 closeSessions.addEventListener("click", () => picker.close());
 picker.addEventListener("close", () => sessionRail.append(sessionContent));
 picker.addEventListener("cancel", (event) => { if (switchingHere) event.preventDefault(); });
@@ -1138,33 +1080,18 @@ sessionList.addEventListener("click", async (event) => {
   const option = event.target.closest("button[data-session]");
   if (!option || option.disabled || switchingHere) return;
   const requested = option.dataset.session;
-  if (requested === (workspace.enabled ? workspace.selected : sessionId)) return;
+  if (requested === workspace.selected) return;
   switchingHere = true;
   closeSessions.disabled = true;
   updateControls();
   renderSessions();
   sessionFeedback.textContent = "";
   try {
-    if (workspace.enabled) {
-      if (await openWorkspace(requested)) {
-        sessionFeedback.textContent = "";
-        if (picker.open) picker.close();
-        if (mobile.matches) sessionRail.open = false;
-      } else sessionFeedback.textContent = error.textContent;
-      return;
-    }
-    const response = await fetch(endpoint("switch", sessionId), { method: "POST", headers, body: requested });
-    if (response.status === 204) {
-      if (sessionId !== requested) canSend = false;
+    if (await openWorkspace(requested)) {
       sessionFeedback.textContent = "";
+      if (picker.open) picker.close();
       if (mobile.matches) sessionRail.open = false;
-    } else {
-      sessionFeedback.textContent = response.status === 409 ? "Pi 正忙或会话已切换，请稍后再试。"
-        : response.status === 404 ? "会话已不存在，请重新打开列表。"
-        : response.status === 422 ? "切换已取消，或新会话未加载本插件。" : "无法切换会话。";
-    }
-  } catch {
-    sessionFeedback.textContent = "连接中断，请检查终端中的当前会话。";
+    } else sessionFeedback.textContent = error.textContent;
   } finally {
     switchingHere = false;
     closeSessions.disabled = false;
