@@ -21,7 +21,7 @@ export default function workspaceInput(pi: ExtensionAPI) {
 			if (ctx.mode !== "rpc" || !match) return;
 			const [, id, payload] = match;
 			const navigation = parseTreeNavigation(Buffer.from(payload, "base64url").toString("utf8"));
-			const result = navigation ? await switchTree(ctx, navigation) : { kind: "failed", message: "分支或总结选项无效。" };
+			const result = navigation ? await switchTree(pi, ctx, navigation) : { kind: "failed", message: "分支或总结选项无效。" };
 			ctx.ui.notify(`${treeRpcNotice}${id}:${JSON.stringify(result)}`, "info");
 		},
 	});

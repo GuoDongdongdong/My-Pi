@@ -6,6 +6,7 @@ import { forkConflict, forkQuestion } from "./fork-session.ts";
 import { createCompactionTask } from "./compaction.ts";
 import { parseQuestionBatchResponse, parseQuestionResponse, type QuestionBatch, readWorkspaceQuestion, type WebQuestion } from "./questions.ts";
 import type { ChatRoutes } from "./server.ts";
+import { indexPromptVersions, type PromptEdit, type PromptVersions } from "./edit-prompt.ts";
 import { describeTree, treeRpcCommand, treeRpcNotice, type TreeNavigation, type TreeResult } from "./session-tree.ts";
 import { isHttpsUrl, readShareRecord } from "./share-record.ts";
 import { type ShareMode, type ShareResult, shareRpcCommand, shareRpcNotice } from "./share.ts";
@@ -47,6 +48,7 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 	const updates = createUpdates();
 	const compaction = createCompactionTask(() => { version++; updates.notify(); }, () => recordCompletion(Date.now()));
 	let history: DisplayMessage[] = [];
+	let promptVersions: Record<string, PromptVersions> = {};
 	let usage = { model: undefined as string | undefined, thinking: "", context: undefined as SessionStats["contextUsage"], totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 } };
 	let refreshing: Promise<void> | undefined;
 	const client = startRpcWorker(cli, cwd, args, onEvent, () => {
@@ -76,6 +78,7 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 				canAbort: canAbort(), canSteer: canSteer(), stopping,
 				live: live.some(Boolean) ? { id: "live", role: "assistant", label: "Pi", blocks: [{ type: "text", text: live.join("\n") }] } : undefined,
 				history: knownLeaf === leaf ? undefined : history,
+				promptVersions: knownLeaf === leaf ? undefined : promptVersions,
 			};
 		},
 		listCommands: async () => webCommands((await client.request({ type: "get_commands" })).data.commands.filter(({ name }) => name !== shareRpcCommand && name !== treeRpcCommand))
@@ -158,7 +161,23 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 			// A snapshot started before the last turn settled may still be loading.
 			await refreshing;
 			await refresh();
-			return { leaf, path: sessionFile };
+			return { leaf, path: sessionFile, cursor };
+		},
+		async promptEditTarget(edit: PromptEdit) {
+			await refreshing;
+			await refresh();
+			if (!sessionFile || stopping || sharing || treeSwitch || compaction.running || submitting) return;
+			if (history.findLast(({ role }) => role === "user")?.id !== edit.target) return;
+			let confirmedBranch = false;
+			for (let node = entries.get(leaf); node; node = node.parentId ? entries.get(node.parentId) : undefined) {
+				// Replies can advance the leaf while editing, but an unrelated branch cannot replace it.
+				if (node.id === edit.leaf) confirmedBranch = true;
+				if (node.type !== "message" || node.message.role !== "user") continue;
+				if (!confirmedBranch || node.id !== edit.target) return;
+				const content = node.message.content;
+				const hasImages = typeof content !== "string" && content.some(({ type }) => type === "image");
+				return { leaf, path: sessionFile, cursor, hasImages, needsAbort: canAbort() };
+			}
 		},
 		stop: client.stop,
 		busy,
@@ -461,6 +480,12 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 			const branch: SessionEntry[] = [];
 			for (let node = entries.get(nextLeaf); node; node = node.parentId ? entries.get(node.parentId) : undefined) branch.push(node);
 			history = displayBranch(branch.reverse());
+			const versions = indexPromptVersions(entries.values());
+			promptVersions = {};
+			for (const row of history) {
+				const group = row.role === "user" ? versions.versions(row.id) : undefined;
+				if (group) promptVersions[row.id] = group;
+			}
 			const first = history.find((row) => row.role === "user")?.blocks.find((block) => block.type === "text");
 			firstPrompt = first?.text.replace(/\s+/g, " ").trim().slice(0, 120);
 			leaf = nextLeaf;

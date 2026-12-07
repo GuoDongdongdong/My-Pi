@@ -158,6 +158,18 @@
   <template id="favorite-star">
     <svg class="favorite-star" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.75 5.58 6.16.89-4.46 4.34 1.05 6.13L12 17.05l-5.5 2.89 1.05-6.13-4.46-4.34 6.16-.89Z"/></svg>
   </template>
+  <template id="prompt-version-controls">
+    <div class="prompt-versions" role="group" aria-label="提问版本">
+      <button type="button" class="message-copy" aria-label="上一版提问" title="上一版提问" disabled>‹</button>
+      <span aria-live="polite"></span>
+      <button type="button" class="message-copy" aria-label="下一版提问" title="下一版提问" disabled>›</button>
+    </div>
+  </template>
+  <template id="edit-prompt-button">
+    <button class="message-copy" type="button" aria-label="编辑最后一条提问">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 12.75-.75 4 4-.75 8.75-8.75-3.25-3.25L4 12.75Zm7.25-7.25 3.25 3.25"/></svg>
+    </button>
+  </template>
   <template id="session-rename-button">
     <button class="session-rename" type="button" title="修改会话标题">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="m4 12.75-.75 4 4-.75 8.75-8.75-3.25-3.25L4 12.75Zm7.25-7.25 3.25 3.25"/></svg>
@@ -200,6 +212,19 @@
       </form>
       <button type="button" class="quiet" id="tree-summary-back">返回</button>
     </section>
+  </dialog>
+  <dialog id="edit-prompt-dialog" aria-labelledby="edit-prompt-heading">
+    <div class="picker-header"><h2 id="edit-prompt-heading">编辑</h2></div>
+    <p id="edit-prompt-running" hidden>确认后会终止当前任务、清空排队消息，等任务停稳后再重发；已写入的部分回复会保留。</p>
+    <form>
+      <label for="edit-prompt-text" class="sr-only">修改后的提问</label>
+      <textarea id="edit-prompt-text" rows="5" autofocus></textarea>
+      <p id="edit-prompt-feedback" role="status"></p>
+      <div class="question-actions">
+        <button id="cancel-edit-prompt" class="quiet" type="button">取消</button>
+        <button id="confirm-edit-prompt" type="submit">确认</button>
+      </div>
+    </form>
   </dialog>
   <dialog id="rename-dialog" aria-labelledby="rename-heading">
     <div class="picker-header"><h2 id="rename-heading">修改会话标题</h2></div>

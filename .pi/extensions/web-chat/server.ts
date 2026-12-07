@@ -5,6 +5,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { parseImagePrompt } from "./prompt-images.ts";
 import type { CodexQuota } from "./codex-quota.ts";
 import type { DeletePreview, DeleteResult } from "./delete-session.ts";
+import type { ConfirmedPromptEdit, PromptEditResult, PromptVersionResult, PromptVersionSelection } from "./edit-prompt.ts";
 import type { createFileMentionSearch } from "./file-mentions.ts";
 import type { ForkResult } from "./fork-session.ts";
 import { serveObservability } from "./observability.ts";
@@ -38,6 +39,9 @@ export type ChatRoutes = {
 export type WorkspaceRoutes = {
 	get: (id: string) => ChatRoutes | undefined;
 	list: () => Promise<object[]>;
+	editPrompt: (id: string, edit: ConfirmedPromptEdit) => Promise<PromptEditResult>;
+	selectPromptVersion: (id: string, selection: PromptVersionSelection) => Promise<PromptVersionResult>;
+	isRewriting: (id: string) => boolean;
 	fileMentions: ReturnType<typeof createFileMentionSearch>;
 	open: (id?: string) => Promise<{ id: string } | undefined>;
 	stop: (id: string) => Promise<204 | 404 | 409>;
@@ -80,6 +84,7 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 				["/restart-view.js", "restart-view.js", "text/javascript"],
 				["/share-view.js", "share-view.js", "text/javascript"],
 				["/delete-view.js", "delete-view.js", "text/javascript"],
+				["/edit-prompt-view.js", "edit-prompt-view.js", "text/javascript"],
 				["/rename-view.js", "rename-view.js", "text/javascript"],
 				["/tree-view.js", "tree-view.js", "text/javascript"],
 				["/fork-view.js", "fork-view.js", "text/javascript"],
@@ -89,6 +94,7 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 	);
 	const instance = randomUUID();
 	let pendingWrites = 0;
+	const sessionWrites = new Map<string, number>();
 	let browserPages = 0;
 	let restarting = false;
 	const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, (req, res) => {
@@ -167,11 +173,20 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 		if (!write) return sessionRoute(req, res, url);
 		if (req.headers.origin !== origin) return res.writeHead(403).end();
 		if (restarting) return res.writeHead(409).end();
+		const id = url.searchParams.get("session");
+		const writes = id ? sessionWrites.get(id) ?? 0 : 0;
+		if (id && (workspace.isRewriting(id) || ((url.pathname === "/edit-prompt" || url.pathname === "/prompt-version") && writes))) return res.writeHead(409).end();
+		if (id) sessionWrites.set(id, writes + 1);
 		pendingWrites++;
 		try {
 			await sessionRoute(req, res, url);
 		} finally {
 			pendingWrites--;
+			if (id) {
+				const remaining = (sessionWrites.get(id) ?? 1) - 1;
+				if (remaining) sessionWrites.set(id, remaining);
+				else sessionWrites.delete(id);
+			}
 		}
 	}
 
@@ -213,6 +228,7 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 			return result.status === 204 ? res.writeHead(204).end() : json(res, { error: result.error }, result.status);
 		}
 		if (req.method === "GET" && url.pathname === "/state" && id === null) return json(res, { workspace: true, instance });
+		if (id && workspace.isRewriting(id)) return res.writeHead(503).end();
 		const current = id ? workspace.get(id) : undefined;
 		if (!current) return res.writeHead(404).end();
 		const isCurrent = () => workspace.get(current.sessionId) === current;
@@ -263,7 +279,7 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 			}
 			return res.writeHead(404).end();
 		}
-		if (req.method !== "POST" || !["/prompt", "/steer", "/command", "/answer-question", "/abort", "/share", "/tree", "/fork"].includes(url.pathname)) {
+		if (req.method !== "POST" || !["/prompt", "/steer", "/command", "/answer-question", "/abort", "/share", "/tree", "/fork", "/edit-prompt", "/prompt-version"].includes(url.pathname)) {
 			return res.writeHead(405).end();
 		}
 		if (url.pathname === "/abort") {
@@ -279,10 +295,29 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 		let body = "";
 		for await (const chunk of req) body += chunk;
 		body = body.trim();
-		if (!body) return res.writeHead(400).end();
+		if (!body && url.pathname !== "/edit-prompt") return res.writeHead(400).end();
 		// An in-flight request for the outgoing session cannot operate on the replacement session.
 		if (!isCurrent()) return res.writeHead(409).end();
 		if (url.pathname === "/answer-question") return res.writeHead(current.answerQuestion(body)).end();
+		if (url.pathname === "/prompt-version") {
+			const leaf = url.searchParams.get("leaf");
+			const source = url.searchParams.get("source");
+			const entryId = /^[a-zA-Z0-9_-]{1,128}$/;
+			if (!leaf || !source || !entryId.test(leaf) || !entryId.test(source) || !entryId.test(body)) return res.writeHead(400).end();
+			if (sessionWrites.get(current.sessionId) !== 1) return res.writeHead(409).end();
+			const result = await workspace.selectPromptVersion(current.sessionId, { leaf, source, target: body });
+			return json(res, result, result.kind === "switched" ? 200 : result.kind === "conflict" ? 409 : 422);
+		}
+		if (url.pathname === "/edit-prompt") {
+			const leaf = url.searchParams.get("leaf");
+			const target = url.searchParams.get("target");
+			const entryId = /^[a-zA-Z0-9_-]{1,128}$/;
+			if (!leaf || !target || !entryId.test(leaf) || !entryId.test(target)) return res.writeHead(400).end();
+			if (sessionWrites.get(current.sessionId) !== 1) return res.writeHead(409).end();
+			const allowAbort = url.searchParams.get("abort") === "1";
+			const result = await workspace.editPrompt(current.sessionId, { leaf, target, text: body, allowAbort });
+			return json(res, result, result.kind === "sent" ? 202 : result.kind === "conflict" ? 409 : 422);
+		}
 		if (url.pathname === "/fork") {
 			const leaf = url.searchParams.get("leaf");
 			if (leaf === null || !/^[a-zA-Z0-9_-]{1,128}$/.test(leaf) || !/^[a-zA-Z0-9_-]{1,128}$/.test(body)) return res.writeHead(400).end();
@@ -291,7 +326,7 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 		}
 		if (url.pathname === "/tree") {
 			const navigation = parseTreeNavigation(body);
-			if (!navigation) return json(res, { message: "分支或总结选项无效。" }, 400);
+			if (!navigation || navigation.choice.kind === "prompt-version") return json(res, { message: "分支或总结选项无效。" }, 400);
 			const result = await current.switchTree(navigation);
 			return json(res, result, result.kind === "switched" ? 200 : result.kind === "conflict" ? 409 : 422);
 		}

@@ -5,6 +5,7 @@ import { createForkView } from "./fork-view.js";
 import { createTreeView } from "./tree-view.js";
 import { createCommandMenu } from "./command-menu.js";
 import { createFileMenu } from "./file-menu.js";
+import { createEditPromptView } from "./edit-prompt-view.js";
 import { createCompletionSound } from "./completion-sound.js";
 import { createDeleteView } from "./delete-view.js";
 import { createExtensionsView } from "./extensions-view.js";
@@ -113,6 +114,7 @@ let stopping = false;
 const sending = new Set();
 const changingThinking = new Set();
 const aborting = new Set();
+const switchingVersion = new Set();
 let pollVersion = 0;
 let pollTimer;
 let polling = false;
@@ -180,6 +182,18 @@ const forkView = createForkView(headers, endpoint,
     updateControls();
     requestPoll();
   });
+const editPromptButton = document.querySelector("#edit-prompt-button").content.firstElementChild.cloneNode(true);
+const editPromptDialog = document.querySelector("#edit-prompt-dialog");
+const editPromptView = createEditPromptView(headers, (target) => canEditPrompt()
+  && target.session === sessionId && target.id === lastEditableRow?.message.id, () => canAbort);
+editPromptDialog.addEventListener("close", requestPoll);
+let lastEditableRow;
+editPromptButton.addEventListener("click", () => {
+  if (!canEditPrompt()) return;
+  const { id, blocks } = lastEditableRow.message;
+  editPromptView.open({ id, session: sessionId, leaf, text: blocks.filter(({ type }) => type === "text").map(({ text }) => text).join("\n"),
+    hasImages: blocks.some(({ type }) => type === "image") });
+});
 const renameSession = createRenameView((id, name) => workspace.rename(id, name));
 const confirmDelete = createDeleteView(headers, (target) => target.fromList || (canDelete() && target.id === sessionId && target.leaf === leaf),
   (id) => {
@@ -268,6 +282,13 @@ function messageRow(message, round) {
   label.className = "message-label";
   label.textContent = messageLabel(message, round);
   row.append(label);
+  if (message.role === "exchange") {
+    const pairs = document.createElement("dl");
+    pairs.className = "exchange-pairs";
+    row.append(pairs);
+    renderExchange(pairs, message);
+    return row;
+  }
   if (message.role === "user") row.append(favoriteButton(message.id));
   for (const block of message.blocks) {
     if (block.type === "image") {
@@ -285,7 +306,6 @@ function messageRow(message, round) {
       row.append(text);
     }
   }
-  if (message.replyMetrics) updateReplyMetrics(row, message.replyMetrics);
   if ((message.role === "user" || message.role === "assistant") && message.blocks.some((block) => block.type === "text" && block.text)) {
     const actions = messageCopyActions.content.firstElementChild.cloneNode(true);
     const button = actions.querySelector("button");
@@ -305,8 +325,34 @@ function messageRow(message, round) {
       resetFeedback = setTimeout(() => { feedback.textContent = ""; }, 2500);
     });
     row.append(actions);
+  } else if (message.role === "user") {
+    const actions = document.createElement("div");
+    actions.className = "message-actions";
+    row.append(actions);
   }
   return row;
+}
+
+function renderExchange(pairs, { questions, answers }) {
+  const entries = questions.map((question, index) => {
+    const pair = document.createElement("div");
+    const title = document.createElement("dt");
+    title.textContent = question;
+    const answer = document.createElement("dd");
+    if (answers[index] !== undefined) {
+      const label = document.createElement("span");
+      label.className = "exchange-answer-label";
+      label.textContent = "你的回答";
+      const text = document.createElement("div");
+      const number = `${index + 1}. `;
+      text.textContent = questions.length > 1 && answers[index].startsWith(number)
+        ? answers[index].slice(number.length) : answers[index];
+      answer.append(label, text);
+    } else answer.hidden = true;
+    pair.append(title, answer);
+    return pair;
+  });
+  pairs.replaceChildren(...entries);
 }
 
 function loadFavorites(id) {
@@ -345,39 +391,47 @@ function favoriteButton(id) {
 }
 
 function updateReplyMetrics(row, text) {
-  const existing = row.querySelector(".reply-metrics");
   if (!text) {
-    existing?.remove();
+    row.metrics?.remove();
+    row.metrics = undefined;
     return;
   }
-  if (existing) {
-    existing.textContent = text;
-  } else {
-    const footer = document.createElement("footer");
-    footer.className = "reply-metrics";
-    footer.textContent = text;
-    row.insertBefore(footer, row.querySelector(".message-actions"));
+  if (!row.metrics) {
+    row.metrics = document.createElement("footer");
+    row.metrics.className = "reply-metrics";
+    row.node.after(row.metrics);
   }
+  row.metrics.textContent = text;
 }
 
 function updateHistory(history) {
   // Keep the shared prefix mounted to preserve the scroll position and open tool output.
   let common = 0;
-  let metricsChanged = false;
+  let contentChanged = false;
   while (common < rows.length && common < history.length && rows[common].message.id === history[common].id) {
     const row = rows[common];
     const message = history[common];
-    if (row.message.replyMetrics !== message.replyMetrics) {
-      updateReplyMetrics(row.node, message.replyMetrics);
-      row.message = message;
-      metricsChanged = true;
+    const previous = row.message;
+    if (message.role === "exchange" && previous.role === "exchange" && (
+      previous.questions.length !== message.questions.length || previous.answers.length !== message.answers.length
+      || message.questions.some((text, index) => text !== previous.questions[index])
+      || message.answers.some((text, index) => text !== previous.answers[index])
+    )) {
+      renderExchange(row.node.querySelector(".exchange-pairs"), message);
+      contentChanged = true;
     }
+    if (previous.replyMetrics !== message.replyMetrics) {
+      updateReplyMetrics(row, message.replyMetrics);
+      contentChanged = true;
+    }
+    row.message = message;
     common++;
   }
-  if (common === rows.length && common === history.length) return metricsChanged;
+  if (common === rows.length && common === history.length) return contentChanged;
   let indexChanged = false;
   for (const row of rows.splice(common)) {
     row.node.remove();
+    row.metrics?.remove();
     if (row.message.role === "user") indexChanged = true;
   }
   let round = rows.at(-1)?.round ?? 0;
@@ -387,11 +441,18 @@ function updateHistory(history) {
       indexChanged = true;
     }
     const node = messageRow(message, round);
-    rows.push({ message, node, round });
+    const row = { message, node, round };
+    rows.push(row);
     messages.insertBefore(node, compactionRow ?? liveRow ?? null);
+    if (message.replyMetrics) updateReplyMetrics(row, message.replyMetrics);
   }
   if (selected && !selected.node.isConnected) selected = undefined;
-  if (indexChanged) updateIndex();
+  if (indexChanged) {
+    lastEditableRow = rows.findLast(({ message }) => message.role === "user");
+    if (lastEditableRow) (lastEditableRow.node.querySelector(".message-actions") ?? lastEditableRow.node).append(editPromptButton);
+    else editPromptButton.remove();
+    updateIndex();
+  }
   return true;
 }
 
@@ -644,6 +705,11 @@ function updateControls() {
   attachments.enable(connected && sessionId !== undefined && workspace.selected === sessionId);
   newSession.disabled = !connected || openingWorkspace;
   shareButton.disabled = !canSend || !canSubmit() || !leaf || rows.length === 0;
+  editPromptButton.disabled = !canEditPrompt();
+  editPromptButton.title = editPromptButton.disabled ? "当前暂不可编辑" : "编辑最后一条提问";
+  editPromptView.update();
+  const versionsDisabled = !canSwitchPromptVersion();
+  for (const button of messages.querySelectorAll(".prompt-versions button[data-version]")) button.disabled = versionsDisabled;
   renderSessions();
 }
 
@@ -658,6 +724,62 @@ function openShare() {
 }
 
 shareButton.addEventListener("click", openShare);
+
+function renderPromptVersions(groups) {
+  for (const { message, node } of rows) {
+    if (message.role !== "user") continue;
+    const group = groups[message.id];
+    const existing = node.querySelector(".prompt-versions");
+    const signature = group?.ids.join("/");
+    if (existing && existing.dataset.versions === signature) continue;
+    existing?.remove();
+    if (!group) continue;
+    const controls = document.querySelector("#prompt-version-controls").content.firstElementChild.cloneNode(true);
+    controls.dataset.versions = signature;
+    controls.querySelector("span").textContent = `${group.index + 1}/${group.ids.length}`;
+    const [previous, next] = controls.querySelectorAll("button");
+    for (const [button, target] of [[previous, group.ids[group.index - 1]], [next, group.ids[group.index + 1]]]) {
+      if (target) {
+        button.dataset.version = target;
+        button.addEventListener("click", () => selectPromptVersion(message.id, target));
+      }
+    }
+    node.querySelector(".message-actions").prepend(controls);
+  }
+}
+
+async function selectPromptVersion(source, target) {
+  if (!canSwitchPromptVersion()) return;
+  const id = sessionId;
+  switchingVersion.add(id);
+  updateControls();
+  try {
+    const query = new URLSearchParams({ session: id, leaf, source });
+    const response = await fetch(`/prompt-version?${query}`, { method: "POST", headers, body: target, signal: AbortSignal.timeout(45_000) });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      throw new Error(result.message || "无法切换提问版本，请重试。");
+    }
+  } catch (failure) {
+    if (workspace.selected === id) error.textContent = failure.message;
+  } finally {
+    switchingVersion.delete(id);
+    if (workspace.selected === id) {
+      canSend = false;
+      updateControls();
+      requestPoll();
+    }
+  }
+}
+
+function canSwitchPromptVersion() {
+  return canSend && !!leaf && connected && workspace.selected === sessionId && !switchingVersion.has(sessionId) && canSubmit();
+}
+
+function canEditPrompt() {
+  return !!lastEditableRow && !!leaf && connected && (canSend || canAbort) && workspace.selected === sessionId
+    && !sending.has(sessionId) && !aborting.has(sessionId) && !switchingVersion.has(sessionId) && !switchingHere && !stopping && sentAt === undefined;
+}
 
 function canDelete() {
   return canSend && canSubmit() && sessionId !== undefined && leaf !== undefined;
@@ -690,7 +812,7 @@ async function openRowDelete(id) {
 
 function canSubmit() {
   return isRestartCommand() || ((canSend || canSteer) && !stopping && !aborting.has(sessionId)
-    && !sending.has(sessionId) && !switchingHere && sentAt === undefined);
+    && !sending.has(sessionId) && !switchingVersion.has(sessionId) && !switchingHere && sentAt === undefined);
 }
 
 function requestPoll() {
@@ -760,6 +882,7 @@ async function refreshState() {
         if (lastNotice) error.textContent = lastNotice;
       }
       const historyChanged = state.history && updateHistory(state.history);
+      if (state.history) renderPromptVersions(state.promptVersions ?? {});
       leaf = state.leaf;
       const liveChanged = updateLive(state.live);
       const compactionChanged = updateCompaction(state.compaction);
@@ -790,7 +913,7 @@ async function refreshState() {
   canSteer = !!controls?.canSteer;
   stopping = !!controls?.stopping;
   workspace.tick();
-  updateQuestion(connected ? question : undefined, sessionId);
+  updateQuestion(connected && !editPromptDialog.open ? question : undefined, sessionId);
   updateQuota(connected ? sessionId : undefined);
   if (status.textContent !== (connectionStatus ?? "")) status.textContent = connectionStatus ?? "";
   status.hidden = connected;

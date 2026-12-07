@@ -3,20 +3,37 @@ import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import { questionTranscriptEntryType } from "./questions.ts";
 
 export type DisplayBlock = { type: "text"; text: string } | { type: "image"; src: string };
-export type DisplayMessage = {
-	id: string;
-	role: "user" | "assistant" | "tool" | "note";
-	label: string;
-	blocks: DisplayBlock[];
-	replyMetrics?: string;
-};
+export type DisplayMessage = { id: string; label: string; blocks: DisplayBlock[]; replyMetrics?: string } & (
+	| { role: "user" | "assistant" | "tool" | "note" }
+	| { role: "exchange"; questions: string[]; answers: string[] }
+);
 
 export const replyMetricsEntryType = "web-chat:reply-metrics";
 
 export function displayBranch(branch: readonly SessionEntry[]): DisplayMessage[] {
 	const rows: DisplayMessage[] = [];
 	const replies = new Map<string, DisplayMessage>();
+	let exchange: Extract<DisplayMessage, { role: "exchange" }> | undefined;
 	for (const entry of branch) {
+		const item = questionNote(entry);
+		if (item?.kind === "question") {
+			if (!exchange || exchange.answers.length) {
+				exchange = { id: entry.id, role: "exchange", label: "Pi 提问", blocks: [], questions: [], answers: [] };
+				rows.push(exchange);
+			}
+			exchange.questions.push(item.text);
+			continue;
+		}
+		if (item?.kind === "answer" && exchange && exchange.answers.length < exchange.questions.length) {
+			exchange.answers.push(item.text);
+			continue;
+		}
+		// A tool result or another entry ends the batch; a later answer must not fill an older card.
+		exchange = undefined;
+		if (item?.kind === "answer") {
+			rows.push({ id: entry.id, role: "note", label: "你的回复", blocks: displayBlocks(item.text) });
+			continue;
+		}
 		if (entry.type === "custom" && entry.customType === replyMetricsEntryType) {
 			// Session files can contain custom entries from any extension.
 			const { data } = entry;
@@ -35,15 +52,17 @@ export function displayBranch(branch: readonly SessionEntry[]): DisplayMessage[]
 	return rows;
 }
 
-function displayEntry(entry: SessionEntry): DisplayMessage[] {
-	if (entry.type === "custom" && entry.customType === questionTranscriptEntryType) {
-		// The data is read from a session file; never treat it as HTML or a normal user prompt.
-		const { data } = entry;
-		if (data && typeof data === "object" && "text" in data && typeof data.text === "string"
-			&& "kind" in data && (data.kind === "question" || data.kind === "answer")) {
-			return [{ id: entry.id, role: "note", label: data.kind === "question" ? "Pi 提问" : "你的回复", blocks: displayBlocks(data.text) }];
-		}
+function questionNote(entry: SessionEntry): { kind: "question" | "answer"; text: string } | undefined {
+	if (entry.type !== "custom" || entry.customType !== questionTranscriptEntryType) return;
+	// The stored format records consecutive question notes followed by consecutive answer notes.
+	const { data } = entry;
+	if (data && typeof data === "object" && "text" in data && typeof data.text === "string"
+		&& "kind" in data && (data.kind === "question" || data.kind === "answer")) {
+		return { kind: data.kind, text: data.text };
 	}
+}
+
+function displayEntry(entry: SessionEntry): DisplayMessage[] {
 	if (entry.type === "compaction") {
 		return [{ id: entry.id, role: "note", label: "上下文压缩", blocks: displayBlocks("上下文压缩完成，旧消息仍可在网页中查看。") }];
 	}
