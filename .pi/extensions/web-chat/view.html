@@ -51,7 +51,8 @@
       <form id="composer">
         <p id="status" role="status">正在连接</p>
         <div id="activity" hidden><span id="activity-text" role="status"></span><time id="activity-elapsed" aria-label="已用时间" hidden></time></div>
-        <div id="command-menu" aria-label="斜杠命令建议" hidden></div>
+        <div id="file-menu" class="composer-menu" aria-label="文件路径建议" hidden></div>
+        <div id="command-menu" class="composer-menu" aria-label="斜杠命令建议" hidden></div>
         <ul id="image-attachments" aria-label="待发送图片" hidden></ul>
         <div class="composer-box">
           <label for="prompt" class="sr-only">输入问题</label>
@@ -255,6 +256,12 @@
       <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>光标位于输入框开头时，按 ↑ 回看本会话的历史提问；按 ↓ 回到较新的提问或原草稿。</dd>
       <dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>会话空闲且输入框为空时，循环切换思考等级。</dd>
       <dt><kbd>⌘←</kbd> / <kbd>⌘→</kbd></dt><dd>非编辑状态下，在本会话的提问跳转位置之间后退／前进，「回到最新」也会记入。</dd>
+    </dl>
+    <h3>文件引用</h3>
+    <dl>
+      <dt><kbd>@</kbd></dt><dd>搜索当前项目的文件和目录。</dd>
+      <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>选择文件或目录。</dd>
+      <dt><kbd>Tab</kbd> / <kbd>Enter</kbd></dt><dd>插入所选路径，不发送消息。按 Esc 收起建议。</dd>
     </dl>
     <h3>命令与弹窗</h3>
     <dl>

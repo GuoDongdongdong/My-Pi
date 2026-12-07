@@ -4,6 +4,7 @@ import { trackBrowserPage } from "./browser-presence.js";
 import { createForkView } from "./fork-view.js";
 import { createTreeView } from "./tree-view.js";
 import { createCommandMenu } from "./command-menu.js";
+import { createFileMenu } from "./file-menu.js";
 import { createCompletionSound } from "./completion-sound.js";
 import { createDeleteView } from "./delete-view.js";
 import { createExtensionsView } from "./extensions-view.js";
@@ -229,6 +230,16 @@ document.querySelector("#question-switch").addEventListener("click", () => {
 const commandMenu = createCommandMenu(promptInput, document.querySelector("#command-menu"), async () => {
   if (!sessionId) throw new Error();
   const response = await fetch(endpoint("commands", sessionId), { headers, signal: AbortSignal.timeout(5000) });
+  if (!response.ok) throw new Error();
+  return response.json();
+});
+const fileMenu = createFileMenu(promptInput, document.querySelector("#file-menu"), async (prefix, signal) => {
+  const target = sessionId;
+  if (!connected || !target || workspace.selected !== target) return;
+  const response = await fetch(`${endpoint("file-mentions", target)}&${new URLSearchParams({ prefix })}`, {
+    headers, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
+  });
+  if (sessionId !== target || workspace.selected !== target) return;
   if (!response.ok) throw new Error();
   return response.json();
 });
@@ -570,6 +581,7 @@ function changeSession(next) {
   promptInput.value = drafts.get(next) ?? "";
   attachments.select(next);
   commandMenu.reset();
+  fileMenu.reset();
 }
 
 function updateCompaction(status) {
@@ -796,7 +808,7 @@ async function refreshState() {
 promptInput.addEventListener("keydown", (event) => {
   // Some browsers report 229 when Enter confirms an IME candidate, even if isComposing is false.
   if (event.isComposing || event.keyCode === 229) return;
-  if (!event.repeat && commandMenu.handleKey(event)) {
+  if (fileMenu.handleKey(event) || (!event.repeat && commandMenu.handleKey(event))) {
     event.preventDefault();
     return;
   }
@@ -825,6 +837,7 @@ composer.addEventListener("submit", (event) => {
 });
 
 async function submitPrompt() {
+  fileMenu.close();
   const draft = promptInput.value;
   if (draft.trim() === "/hotkeys") {
     commandMenu.close();

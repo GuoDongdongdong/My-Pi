@@ -5,6 +5,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import { parseImagePrompt } from "./prompt-images.ts";
 import type { CodexQuota } from "./codex-quota.ts";
 import type { DeletePreview, DeleteResult } from "./delete-session.ts";
+import type { createFileMentionSearch } from "./file-mentions.ts";
 import type { ForkResult } from "./fork-session.ts";
 import { serveObservability } from "./observability.ts";
 import { type describeTree, parseTreeNavigation, type TreeNavigation, type TreeResult } from "./session-tree.ts";
@@ -37,6 +38,7 @@ export type ChatRoutes = {
 export type WorkspaceRoutes = {
 	get: (id: string) => ChatRoutes | undefined;
 	list: () => Promise<object[]>;
+	fileMentions: ReturnType<typeof createFileMentionSearch>;
 	open: (id?: string) => Promise<{ id: string } | undefined>;
 	stop: (id: string) => Promise<204 | 404 | 409>;
 	renameSession: (id: string, name: string) => Promise<CommandResult>;
@@ -68,6 +70,7 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 				["/markdown-view.js", "markdown-view.js", "text/javascript"],
 				["/marked.mjs", "vendor/marked.mjs", "text/javascript"],
 				["/command-menu.js", "command-menu.js", "text/javascript"],
+				["/file-menu.js", "file-menu.js", "text/javascript"],
 				["/completion-sound.js", "completion-sound.js", "text/javascript"],
 				["/model-picker.js", "model-picker.js", "text/javascript"],
 				["/prompt-history.js", "prompt-history.js", "text/javascript"],
@@ -245,6 +248,14 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 			}
 			if (url.pathname === "/tree") {
 				const result = await current.tree();
+				return isCurrent() ? json(res, result) : res.writeHead(409).end();
+			}
+			if (url.pathname === "/file-mentions") {
+				const abort = new AbortController();
+				res.once("close", () => abort.abort());
+				const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(3000)]);
+				const result = await workspace.fileMentions(url.searchParams.get("prefix") ?? "", signal);
+				if (abort.signal.aborted) return;
 				return isCurrent() ? json(res, result) : res.writeHead(409).end();
 			}
 			if (url.pathname === "/commands") {

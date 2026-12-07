@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { type ExtensionAPI, type ExtensionContext, SessionManager, type SessionInfo } from "@earendil-works/pi-coding-agent";
 import { createCodexQuotaReader } from "./codex-quota.ts";
 import { deleteConflict, savedSessionVersion, unlinkSessionFile } from "./delete-session.ts";
+import { createFileMentionSearch } from "./file-mentions.ts";
 import { pairBrowser } from "./pairing.ts";
 import { startServer, type WorkspaceRoutes } from "./server.ts";
 import { createWorkspaceWorker } from "./workspace-worker.ts";
@@ -69,6 +70,7 @@ function createWorkspace(ctx: ExtensionContext, notifyRestart: () => void) {
 	const routes: WorkspaceRoutes = {
 		get: (id) => stopping.has(id) ? undefined : active.get(id)?.routes,
 		list,
+		fileMentions: createFileMentionSearch(cwd),
 		restart() {
 			if (closing || opening.size || stopping.size || Array.from(active.values()).some((worker) => worker.busy())) return;
 			closing = true;
