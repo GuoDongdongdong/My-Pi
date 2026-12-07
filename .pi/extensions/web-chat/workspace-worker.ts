@@ -1,3 +1,4 @@
+import type { ImageContent } from "@earendil-works/pi-ai";
 import { randomUUID } from "node:crypto";
 import { relative } from "node:path";
 import type { JsonAgentSessionEvent, RpcExtensionUIRequest, SessionEntry, SessionStats } from "@earendil-works/pi-coding-agent";
@@ -115,15 +116,15 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 				return { kind: "failed", message: "无法创建分叉会话，原会话未更改。" };
 			}
 		},
-		submit: async (prompt) => {
+		submit: async (prompt, images) => {
 			if (busy()) return false;
-			await sendPrompt(prompt.startsWith("/") ? `/${prompt}` : prompt);
+			await sendPrompt(prompt.startsWith("/") ? `/${prompt}` : prompt, { images });
 			return true;
 		},
 		answerQuestion: answer,
-		async steer(prompt) {
+		async steer(prompt, images) {
 			if (!canSteer()) return "busy";
-			steering = sendSteering(prompt);
+			steering = sendSteering(prompt, images);
 			try {
 				return await steering;
 			} finally {
@@ -345,17 +346,17 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 		} catch { /* Ignore unrelated or malformed RPC notifications. */ }
 	}
 
-	async function sendSteering(prompt: string) {
+	async function sendSteering(prompt: string, images?: ImageContent[]) {
 		const message = prompt.startsWith("/") ? `/${prompt}` : prompt;
-		return (await client.request({ type: "steer", message })).data.disposition;
+		return (await client.request({ type: "steer", message, images })).data.disposition;
 	}
 
-	async function sendPrompt(message: string, streamingBehavior?: "steer") {
+	async function sendPrompt(message: string, options?: { streamingBehavior?: "steer"; images?: ImageContent[] }) {
 		submitting++;
 		notice = undefined;
 		updates.notify();
 		try {
-			const { data } = await client.request({ type: "prompt", message, streamingBehavior });
+			const { data } = await client.request({ type: "prompt", message, ...options });
 			if (data.disposition === "queued") notice = "已加入引导队列，Pi 会在当前步骤结束后读取。";
 		} finally {
 			submitting--;
@@ -375,7 +376,11 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 		try {
 			switch (key) {
 				case "name":
-					if (args) { await client.request({ type: "set_session_name", name: args }); name = args; }
+					if (args) {
+						await client.request({ type: "set_session_name", name: args });
+						name = args;
+						updates.notify();
+					}
 					return { status: 200, message: `会话名称：${displayName()}` };
 				case "model": {
 					if (!args) {
@@ -420,7 +425,7 @@ export function createWorkspaceWorker(id: string, cli: string, cwd: string, args
 				return { status: 409, message: "请等当前操作结束后再运行此命令。" };
 			}
 			// Release the HTTP request before an extension can block on a browser dialog.
-			void sendPrompt(input, "steer").catch((error: unknown) => { notice = error instanceof Error ? error.message : "未能执行命令。"; });
+			void sendPrompt(input, { streamingBehavior: "steer" }).catch((error: unknown) => { notice = error instanceof Error ? error.message : "未能执行命令。"; });
 			return { status: 202 };
 		} catch (error) {
 			return { status: 422, message: error instanceof Error ? error.message : "未能执行命令。" };

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { ImageContent } from "@earendil-works/pi-ai";
+import { parseImagePrompt } from "./prompt-images.ts";
 import type { CodexQuota } from "./codex-quota.ts";
 import type { DeletePreview, DeleteResult } from "./delete-session.ts";
 import type { ForkResult } from "./fork-session.ts";
@@ -11,7 +13,7 @@ import type { ShareMode, ShareResult } from "./share.ts";
 import type { CommandResult, WebCommand } from "./slash-commands.ts";
 
 const defaultPort = 3142;
-const maxBodyBytes = 64 * 1024;
+const maxTextBytes = 64 * 1024;
 
 export type ChatRoutes = {
 	sessionId: string;
@@ -19,7 +21,7 @@ export type ChatRoutes = {
 	subscribe: (listener: () => void) => () => void;
 	answerQuestion: (body: string) => 204 | 400 | 409;
 	abort: () => Promise<boolean>;
-	steer: (prompt: string) => Promise<"queued" | "handled" | "busy">;
+	steer: (prompt: string, images?: ImageContent[]) => Promise<"queued" | "handled" | "busy">;
 	codexQuota: () => Promise<CodexQuota>;
 	fork: (leaf: string, target: string) => Promise<ForkResult>;
 	tree: () => ReturnType<typeof describeTree> | Promise<ReturnType<typeof describeTree>>;
@@ -29,7 +31,7 @@ export type ChatRoutes = {
 	listExtensions: () => Promise<{ paths: string[]; complete: boolean }>;
 	listCommands: () => WebCommand[] | Promise<WebCommand[]>;
 	command: (input: string) => Promise<CommandResult>;
-	submit: (prompt: string) => boolean | Promise<boolean>;
+	submit: (prompt: string, images?: ImageContent[]) => boolean | Promise<boolean>;
 };
 
 export type WorkspaceRoutes = {
@@ -37,6 +39,7 @@ export type WorkspaceRoutes = {
 	list: () => Promise<object[]>;
 	open: (id?: string) => Promise<{ id: string } | undefined>;
 	stop: (id: string) => Promise<204 | 404 | 409>;
+	renameSession: (id: string, name: string) => Promise<CommandResult>;
 	previewDelete: (id: string) => Promise<DeletePreview>;
 	deleteSession: (id: string, leaf: string) => Promise<DeleteResult>;
 	restart: () => (() => void) | undefined;
@@ -51,6 +54,7 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 			[
 				["/", "view.html", "text/html"],
 				["/view.js", "view.js", "text/javascript"],
+				["/attachments-view.js", "attachments-view.js", "text/javascript"],
 				["/pi-workbench.svg", "pi-workbench.svg", "image/svg+xml"],
 				["/browser-presence.js", "browser-presence.js", "text/javascript"],
 				["/local-access.js", "local-access.js", "text/javascript"],
@@ -73,6 +77,7 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 				["/restart-view.js", "restart-view.js", "text/javascript"],
 				["/share-view.js", "share-view.js", "text/javascript"],
 				["/delete-view.js", "delete-view.js", "text/javascript"],
+				["/rename-view.js", "rename-view.js", "text/javascript"],
 				["/tree-view.js", "tree-view.js", "text/javascript"],
 				["/fork-view.js", "fork-view.js", "text/javascript"],
 				["/view.css", "view.css", "text/css"],
@@ -180,6 +185,19 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 				return json(res, { error: error instanceof Error ? error.message : "无法打开会话。" }, 422);
 			}
 		}
+		if (req.method === "POST" && url.pathname === "/session") {
+			if (!id) return res.writeHead(400).end();
+			const length = req.headers["content-length"];
+			if (!length || !/^\d+$/.test(length)) return res.writeHead(411).end();
+			if (Number(length) > maxTextBytes) return res.writeHead(413, { Connection: "close" }).end();
+			req.setEncoding("utf8");
+			let body = "";
+			for await (const chunk of req) body += chunk;
+			const name = body.replace(/[\r\n]+/g, " ").trim();
+			if (!name) return json(res, { message: "请输入会话标题。" }, 400);
+			const { status, message } = await workspace.renameSession(id, name);
+			return json(res, { message }, status);
+		}
 		if (req.method === "GET" && url.pathname === "/session") {
 			if (!id) return res.writeHead(400).end();
 			const result = await workspace.previewDelete(id);
@@ -240,9 +258,12 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 		if (url.pathname === "/abort") {
 			return res.writeHead(await current.abort() ? 204 : 409).end();
 		}
+		const imagePrompt = (url.pathname === "/prompt" || url.pathname === "/steer")
+			&& req.headers["content-type"]?.split(";", 1)[0] === "application/json";
 		const length = req.headers["content-length"];
 		if (!length || !/^\d+$/.test(length)) return res.writeHead(411).end();
-		if (Number(length) > maxBodyBytes) return res.writeHead(413, { Connection: "close" }).end();
+		// Pi applies the selected model's limits to images, not the HTTP text limit.
+		if (!imagePrompt && Number(length) > maxTextBytes) return res.writeHead(413, { Connection: "close" }).end();
 		req.setEncoding("utf8");
 		let body = "";
 		for await (const chunk of req) body += chunk;
@@ -275,13 +296,17 @@ export async function startServer(token: string, workspace: WorkspaceRoutes, por
 			const { status, ...result } = await current.command(body);
 			return json(res, result, status);
 		}
+		const prompt = imagePrompt ? parseImagePrompt(body) : { text: body, images: undefined };
+		if (!prompt) return json(res, { error: "图片格式或数据无效，草稿已保留。" }, 422);
+		if (Buffer.byteLength(prompt.text) > maxTextBytes) return res.writeHead(413).end();
+		const text = prompt.text.trim();
 		try {
 			if (url.pathname === "/steer") {
-				const disposition = await current.steer(body);
+				const disposition = await current.steer(text, prompt.images);
 				if (disposition === "busy") return res.writeHead(409).end();
 				return json(res, { disposition }, 202);
 			}
-			return res.writeHead(await current.submit(body) ? 202 : 409).end();
+			return res.writeHead(await current.submit(text, prompt.images) ? 202 : 409).end();
 		} catch (error) {
 			return json(res, { error: error instanceof Error ? error.message : "未能发送。" }, 422);
 		}

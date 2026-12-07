@@ -97,6 +97,23 @@ function createWorkspace(ctx: ExtensionContext, notifyRestart: () => void) {
 			opening.set(key, ready);
 			return ready;
 		},
+		async renameSession(id, name) {
+			// Finish any outstanding list read before invalidating its cache.
+			await discovering?.catch(() => {});
+			if (closing || stopping.has(id) || opening.has(id)) return { status: 409, message: "会话正在打开或关闭，请稍后重试。" };
+			const worker = active.get(id);
+			if (worker) return worker.routes.command(`/name ${name}`);
+			const path = SessionManager.findById(cwd, id, dir);
+			if (!path) return { status: 404, message: "会话已不存在。" };
+			try {
+				// No worker owns this file. Read and append without yielding to a concurrent open.
+				SessionManager.open(path, dir).appendSessionInfo(name);
+				expires = 0;
+				return { status: 200 };
+			} catch {
+				return { status: 422, message: "无法保存会话标题，请检查会话文件是否可写。" };
+			}
+		},
 		async previewDelete(id) {
 			if (closing || stopping.has(id) || opening.has(id)) return deleteConflict;
 			const worker = active.get(id);

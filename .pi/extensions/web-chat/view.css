@@ -203,13 +203,25 @@ input[type="search"], .question-custom textarea, #tree-summary-instructions {
 .composer-navigation { display: flex; flex-wrap: wrap; gap: .15rem; }
 .composer-actions .quiet { color: var(--muted); white-space: nowrap; }
 #toggle-tools[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); }
-#stop-run { grid-column: 3; justify-self: end; white-space: nowrap; }
+.composer-submit-actions { grid-column: 3; justify-self: end; display: flex; align-items: center; gap: .2rem; }
+#stop-run { white-space: nowrap; }
+#attach-images { display: grid; place-items: center; width: 2.75rem; min-height: 2.75rem; padding: 0; }
+#image-drop-overlay { position: fixed; inset: 0; z-index: 5; display: grid; place-items: center; padding: var(--gutter); background: var(--scrim); pointer-events: none; }
+.image-drop-card { display: grid; justify-items: center; gap: .35rem; max-width: 100%; padding: 1.25rem clamp(.8rem, 4vw, 2rem); border: 1px dashed var(--accent); border-radius: .85rem; background: var(--surface); box-shadow: 0 .45rem 1.5rem var(--shadow); text-align: center; }
+.image-drop-card svg { width: 1.65rem; height: 1.65rem; color: var(--accent); }
+.image-drop-card strong { font-size: 1.125rem; }
+.image-drop-card p { margin: 0; color: var(--muted); font-size: .875rem; }
+#image-attachments { display: flex; flex-wrap: wrap; gap: .35rem; max-height: min(9rem, 24dvh); overflow-y: auto; margin: 0 0 .45rem; padding: 3px; list-style: none; }
+#image-attachments li { display: flex; align-items: center; gap: .35rem; min-width: 0; max-width: min(100%, 12rem); padding-inline-start: .4rem; border: 1px solid var(--line); border-radius: .45rem; background: var(--surface); font-size: .8rem; }
+#image-attachments img { flex: none; width: 2rem; height: 2rem; object-fit: contain; }
+#image-attachments span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#image-attachments button { flex: none; }
 #composer-model { display: flex; justify-content: center; gap: .5rem; min-width: 0; color: var(--muted); white-space: nowrap; }
 #model-id { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #model-thinking { flex: none; padding-inline-start: .5rem; border-inline-start: 1px solid var(--line); }
 @container (max-width: 33rem) {
   .composer-actions { grid-template-columns: minmax(0, 1fr) auto; }
-  #stop-run { grid-column: 2; grid-row: 1; }
+  .composer-submit-actions { grid-column: 2; grid-row: 1; }
   #composer-model { grid-column: 1 / -1; grid-row: 2; padding-block-end: .3rem; }
 }
 #error { display: block; padding: .25rem .45rem 0; font-size: .85rem; color: var(--muted); overflow-wrap: anywhere; }
@@ -249,6 +261,10 @@ dialog::backdrop { background: var(--scrim); }
 #share-feedback, #delete-feedback { color: var(--muted); }
 #share-feedback:empty, #delete-feedback:empty { display: none; }
 #delete-details { overflow-wrap: anywhere; }
+#rename-form label { display: block; margin-block: .65rem .25rem; color: var(--muted); font-size: .875rem; }
+#rename-title-input { width: 100%; min-height: 2.75rem; padding: .45rem .65rem; border: 1px solid var(--line); border-radius: .55rem; background: var(--page); }
+#rename-feedback { margin: .4rem 0 0; color: var(--muted); }
+#rename-feedback:empty { display: none; }
 .destructive, .destructive:not(:disabled):hover { background: var(--danger); color: var(--on-danger); font-weight: 680; }
 .destructive:not(:disabled):hover { background: color-mix(in srgb, var(--danger) 90%, var(--ink)); }
 .share-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-block-start: .3rem; }
@@ -280,9 +296,9 @@ dialog::backdrop { background: var(--scrim); }
 #sessions > small { color: var(--muted); }
 .session-option { display: grid; min-width: 0; gap: .15rem; padding-inline: .45rem; font-size: .875rem; text-align: start; }
 .session-option[aria-current] { opacity: 1; }
-.session-row { display: grid; grid-template-columns: minmax(0, 1fr) 2.75rem; align-items: center; border-radius: .55rem; }
+.session-row { display: grid; grid-template-columns: minmax(0, 1fr) repeat(2, 2rem); align-items: center; border-radius: .55rem; }
 #sessions .session-option { display: flex; align-items: center; gap: .35rem; }
-.session-delete { display: grid; flex: none; place-items: center; width: 2.75rem; padding: 0; color: var(--muted); }
+.session-rename, .session-delete { display: grid; place-items: center; padding: 0; color: var(--muted); }
 .session-delete:not(:disabled):hover { color: var(--danger); }
 .session-title { display: flex; align-items: center; gap: .4rem; }
 .session-working { flex: none; width: .45rem; height: .45rem; border-radius: 50%; background: var(--accent); animation: session-float 1.35s ease-in-out infinite; }

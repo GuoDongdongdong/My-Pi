@@ -1,3 +1,5 @@
+import { createAttachmentsView } from "./attachments-view.js";
+import { createRenameView } from "./rename-view.js";
 import { trackBrowserPage } from "./browser-presence.js";
 import { createForkView } from "./fork-view.js";
 import { createTreeView } from "./tree-view.js";
@@ -35,6 +37,7 @@ const stopQuestionRun = document.querySelector("#stop-question-run");
 const questionDialog = document.querySelector("#question-dialog");
 const questionFeedback = document.querySelector("#question-feedback");
 const error = document.querySelector("#error");
+const attachments = createAttachmentsView(composer, (message) => { error.textContent = message; });
 const usage = document.querySelector("#usage");
 const usageHeading = document.querySelector("#usage-heading");
 const usageFields = [...usage.querySelectorAll("dd")];
@@ -176,6 +179,7 @@ const forkView = createForkView(headers, endpoint,
     updateControls();
     requestPoll();
   });
+const renameSession = createRenameView((id, name) => workspace.rename(id, name));
 const confirmDelete = createDeleteView(headers, (target) => target.fromList || (canDelete() && target.id === sessionId && target.leaf === leaf),
   (id) => {
     if (sessionId === id) {
@@ -184,6 +188,7 @@ const confirmDelete = createDeleteView(headers, (target) => target.fromList || (
       updateControls();
     }
     drafts.delete(id);
+    attachments.forget(id);
     seenCompletions.delete(id);
     workspace.forget(id);
     sessionFeedback.textContent = "";
@@ -563,6 +568,7 @@ function changeSession(next) {
   lastNotice = undefined;
   promptHistory.reset();
   promptInput.value = drafts.get(next) ?? "";
+  attachments.select(next);
   commandMenu.reset();
 }
 
@@ -623,6 +629,7 @@ function updateControls() {
     const stopLabel = ending ? "正在终止…" : "终止任务";
     if (button.textContent !== stopLabel) button.textContent = stopLabel;
   }
+  attachments.enable(connected && sessionId !== undefined && workspace.selected === sessionId);
   newSession.disabled = !connected || openingWorkspace;
   shareButton.disabled = !canSend || !canSubmit() || !leaf || rows.length === 0;
   renderSessions();
@@ -799,7 +806,7 @@ promptInput.addEventListener("keydown", (event) => {
     return;
   }
   const { thinkingLower, thinkingHigher } = DEFAULT_EDITOR_KEYBINDINGS;
-  if (!promptInput.value && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+  if (!promptInput.value && !attachments.get(sessionId).length && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
       && (event.key === thinkingLower || event.key === thinkingHigher)) {
     if (canSend && canSubmit()) {
       event.preventDefault();
@@ -856,7 +863,8 @@ async function submitPrompt() {
     if (openShare()) promptInput.value = "";
     return;
   }
-  if (!draft.trim()) return;
+  const attached = attachments.get(sessionId);
+  if (!draft.trim() && !attached.length) return;
   if (isRestartCommand()) {
     commandMenu.close();
     confirmRestart();
@@ -869,15 +877,26 @@ async function submitPrompt() {
     await submitCommand(draft, draft);
     return;
   }
-  if (!canSubmit()) return;
+  if (!canSubmit() || workspace.selected !== sessionId) return;
   const target = sessionId;
   sending.add(target);
   updateControls();
   error.textContent = "";
   try {
+    const text = literalSlash ? trimmed.slice(1) : draft;
+    const images = attached.length ? await Promise.all(attached.map((entry) => entry.image)) : undefined;
+    if (target !== sessionId || target !== workspace.selected) return;
+    if (images?.some((image) => !image) || (images && attached.some((entry) => !attachments.get(target).includes(entry)))) {
+      error.textContent = "附件已移除或读取失败，请确认后重新发送。";
+      return;
+    }
     const response = await fetch(endpoint(steer ? "steer" : "prompt", target), {
-      method: "POST", headers, body: literalSlash ? trimmed.slice(1) : draft, signal: AbortSignal.timeout(5000),
+      method: "POST",
+      headers: images ? { ...headers, "Content-Type": "application/json" } : headers,
+      body: images ? JSON.stringify({ text, images }) : text,
+      signal: AbortSignal.timeout(images ? 20_000 : 5000),
     });
+    if (response.status === 202 && images) attachments.remove(target, attached);
     if (target !== sessionId) {
       if (response.status === 202 && drafts.get(target) === draft) drafts.delete(target);
       return;
@@ -898,7 +917,7 @@ async function submitPrompt() {
       const failure = response.status === 422 ? await response.json().catch(() => undefined) : undefined;
       if (target !== sessionId) return;
       error.textContent = failure?.error || (response.status === 409 ? "会话状态已变化，草稿已保留。"
-        : response.status === 413 ? "提问超过 64 KiB，草稿已保留。" : "未能发送，草稿已保留。");
+        : response.status === 413 ? "提问文字超过 64 KiB，草稿已保留。" : "未能发送，草稿已保留。");
     }
   } catch {
     if (target === sessionId) error.textContent = "无法确认是否发送成功，请先检查会话再重试。";
@@ -1046,6 +1065,11 @@ function renderSessions() {
       badge.textContent = session.badge === "waiting" ? "待回答" : "已结束";
       button.append(badge);
     }
+    const rename = document.querySelector("#session-rename-button").content.firstElementChild.cloneNode(true);
+    rename.dataset.renameSession = session.id;
+    rename.setAttribute("aria-label", `修改会话标题：${session.name}`);
+    rename.disabled = !listDeletable || session.badge === "waiting";
+    if (session.badge === "waiting") rename.title = "回答后可修改会话标题";
     const remove = document.querySelector("#session-delete-button").content.firstElementChild.cloneNode(true);
     remove.dataset.deleteSession = session.id;
     remove.setAttribute("aria-label", `删除会话：${session.name}`);
@@ -1054,8 +1078,9 @@ function renderSessions() {
     remove.disabled = busy || (selected ? !currentDeletable : !listDeletable);
     remove.title = busy ? "会话空闲后可删除" : "删除会话";
     if (focused?.dataset.session === session.id) restoreFocus = button;
+    if (focused?.dataset.renameSession === session.id) restoreFocus = rename.disabled ? button : rename;
     if (focused?.dataset.deleteSession === session.id) restoreFocus = remove.disabled ? button : remove;
-    row.append(button, remove);
+    row.append(button, rename, remove);
     list.append(row);
   }
   if (!list.childElementCount && historyLoaded) {
@@ -1072,6 +1097,12 @@ picker.addEventListener("close", () => sessionRail.append(sessionContent));
 picker.addEventListener("cancel", (event) => { if (switchingHere) event.preventDefault(); });
 sessionSearch.addEventListener("input", renderSessions);
 sessionList.addEventListener("click", async (event) => {
+  const rename = event.target.closest("button[data-rename-session]");
+  if (rename) {
+    const session = sessions.find(({ id }) => id === rename.dataset.renameSession);
+    if (!rename.disabled && session) renameSession(session);
+    return;
+  }
   const remove = event.target.closest("button[data-delete-session]");
   if (remove) {
     if (!remove.disabled) await openRowDelete(remove.dataset.deleteSession);

@@ -56,6 +56,19 @@ export function createWorkspaceView(headers, onSelect, onFeedback, onSessions) {
       }
       return 0;
     },
+    async rename(id, name) {
+      const response = await fetch(`/session?${new URLSearchParams({ session: id })}`, {
+        method: "POST", headers, body: name, signal: AbortSignal.timeout(35_000),
+      }).catch(() => { throw new Error("无法确认标题是否已保存，请查看会话列表或重试。"); });
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.message ?? (response.status === 413 ? "会话标题太长。" : "无法保存会话标题，请重试。"));
+      }
+      listVersion++;
+      nextRefresh = 0;
+      sessions = sessions.map((session) => session.id === id ? { ...session, name } : session);
+      onSessions(sessions);
+    },
     forget(id) {
       listVersion++;
       nextRefresh = 0;
