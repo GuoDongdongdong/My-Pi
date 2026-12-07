@@ -139,6 +139,9 @@
       </button>
     </div>
   </template>
+  <template id="favorite-star">
+    <svg class="favorite-star" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.75 5.58 6.16.89-4.46 4.34 1.05 6.13L12 17.05l-5.5 2.89 1.05-6.13-4.46-4.34 6.16-.89Z"/></svg>
+  </template>
   <template id="session-delete-button">
     <button class="session-delete" type="button">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13M7 5.5V3.25h6V5.5M5 5.5l.8 11.25h8.4L15 5.5M8.25 8.5v5.25m3.5-5.25v5.25"/></svg>
@@ -219,6 +222,7 @@
       <dt><kbd>Shift</kbd> + <kbd>Enter</kbd></dt><dd>换行。</dd>
       <dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>光标位于输入框开头时，按 ↑ 回看本会话的历史提问；按 ↓ 回到较新的提问或原草稿。</dd>
       <dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>会话空闲且输入框为空时，循环切换思考等级。</dd>
+      <dt><kbd>⌘←</kbd> / <kbd>⌘→</kbd></dt><dd>非编辑状态下，在本会话的提问跳转位置之间后退／前进，「回到最新」也会记入。</dd>
     </dl>
     <h3>命令与弹窗</h3>
     <dl>

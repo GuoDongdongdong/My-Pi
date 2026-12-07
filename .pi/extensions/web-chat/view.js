@@ -54,11 +54,14 @@ const sessionList = document.querySelector("#sessions");
 const tokenCount = new Intl.NumberFormat("zh-CN", { notation: "compact", maximumFractionDigits: 1 });
 const thinkingLevel = { off: "关", minimal: "极低", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
 const DEFAULT_EDITOR_KEYBINDINGS = { thinkingLower: "ArrowLeft", thinkingHigher: "ArrowRight" };
+const DEFAULT_APP_KEYBINDINGS = { jumpBack: "ArrowLeft", jumpForward: "ArrowRight" };
 const cost = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
 const mobile = matchMedia("(max-width: 700px)");
 const tokenPattern = /^[a-f0-9]{64}$/;
 const storageKey = "pi.web-chat-token";
+const favoriteKey = "pi.web-chat.favorites:";
+const favoriteIcon = document.querySelector("#favorite-star").content.firstElementChild;
 const linkToken = location.hash.slice(1);
 let rememberToken = tokenPattern.test(linkToken);
 let token = rememberToken ? linkToken : await readLocalAccessToken();
@@ -87,6 +90,9 @@ const promptHistory = createPromptHistory(promptInput, () => rows
   .map(({ message }) => message.blocks.filter(({ type }) => type === "text").map(({ text }) => text).join("\n"))
   .filter((text) => text.trim()));
 const drafts = new Map();
+const sessionFavorites = new Map();
+const jumpHistory = { entries: [null], cursor: 0 }; // null is the moving end of the conversation.
+let favorites = new Set();
 let sessionId;
 let sessionName;
 let leaf;
@@ -254,6 +260,7 @@ function messageRow(message, round) {
   label.className = "message-label";
   label.textContent = messageLabel(message, round);
   row.append(label);
+  if (message.role === "user") row.append(favoriteButton(message.id));
   for (const block of message.blocks) {
     if (block.type === "image") {
       const image = document.createElement("img");
@@ -292,6 +299,41 @@ function messageRow(message, round) {
     row.append(actions);
   }
   return row;
+}
+
+function loadFavorites(id) {
+  if (sessionFavorites.has(id)) return sessionFavorites.get(id);
+  let saved;
+  try { saved = JSON.parse(localStorage.getItem(favoriteKey + id) ?? "[]"); } catch { /* Storage is optional. */ }
+  const entries = new Set(Array.isArray(saved) ? saved.filter((value) => typeof value === "string") : []);
+  if (id !== undefined) sessionFavorites.set(id, entries);
+  return entries;
+}
+
+function favoriteButton(id) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "message-favorite";
+  button.setAttribute("aria-label", "收藏此提问");
+  button.append(favoriteIcon.cloneNode(true));
+  const render = () => {
+    const active = favorites.has(id);
+    button.setAttribute("aria-pressed", String(active));
+    button.title = active ? "取消收藏" : "收藏提问";
+  };
+  render();
+  button.addEventListener("click", () => {
+    if (sessionId === undefined) return;
+    if (!favorites.delete(id)) favorites.add(id);
+    try {
+      const key = favoriteKey + sessionId;
+      if (favorites.size) localStorage.setItem(key, JSON.stringify([...favorites]));
+      else localStorage.removeItem(key);
+    } catch { /* Keep the in-memory favorites if browser storage is blocked. */ }
+    render();
+    updateIndex();
+  });
+  return button;
 }
 
 function updateReplyMetrics(row, text) {
@@ -347,11 +389,12 @@ function updateHistory(history) {
 
 function updateIndex() {
   const filter = search.value.toLocaleLowerCase().trim();
+  const scrollTop = questions.scrollTop;
+  const wasAtLatest = questions.scrollHeight - scrollTop - questions.clientHeight <= 4;
   const items = document.createDocumentFragment();
   let matched = 0;
   const total = rows.at(-1)?.round ?? 0;
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const row = rows[i];
+  for (const row of rows) {
     if (row.message.role !== "user") continue;
     const text = row.message.blocks.filter((block) => block.type === "text").map((block) => block.text).join(" ");
     const preview = text.replace(/\s+/g, " ").trim() || "[图片提问]";
@@ -367,6 +410,10 @@ function updateIndex() {
     excerpt.className = "question-preview";
     excerpt.textContent = preview;
     button.append(number, excerpt);
+    if (favorites.has(row.message.id)) {
+      button.append(favoriteIcon.cloneNode(true));
+      button.setAttribute("aria-label", `第 ${row.round} 轮，已收藏：${preview}`);
+    }
     button.title = preview;
     if (row === selected) button.setAttribute("aria-current", "true");
     items.append(button);
@@ -379,17 +426,32 @@ function updateIndex() {
     items.append(hint);
   }
   questions.replaceChildren(items);
+  questions.scrollTop = !filter && wasAtLatest ? questions.scrollHeight : scrollTop;
 }
 
-questions.addEventListener("click", (event) => {
-  const button = event.target.closest("button[data-message]");
-  if (!button) return;
-  const row = rows.find(({ message }) => message.id === button.dataset.message);
-  if (!row) return;
+index.addEventListener("toggle", () => {
+  if (index.open && !search.value.trim()) questions.scrollTop = questions.scrollHeight;
+});
+function findJumpRow(id) {
+  return rows.find(({ message }) => message.role === "user" && message.id === id);
+}
+
+function activeJumpSession() {
+  return !workspace.enabled || workspace.selected === sessionId ? sessionId : undefined;
+}
+
+function recordJump(id) {
+  if (activeJumpSession() === undefined || jumpHistory.entries[jumpHistory.cursor] === id) return;
+  jumpHistory.entries.splice(jumpHistory.cursor + 1, Infinity, id);
+  jumpHistory.cursor++;
+}
+
+function selectJumpRow(row) {
   selected?.node.classList.remove("selected");
   questions.querySelector("[aria-current]")?.removeAttribute("aria-current");
-  button.setAttribute("aria-current", "true");
   selected = row;
+  if (!row) return;
+  questions.querySelector(`[data-message="${CSS.escape(row.message.id)}"]`)?.setAttribute("aria-current", "true");
   row.node.classList.add("selected");
   if (mobile.matches) {
     index.open = false;
@@ -399,10 +461,19 @@ questions.addEventListener("click", (event) => {
   row.node.focus({ preventScroll: true });
   row.node.scrollIntoView({ block: "start" });
   follow = false;
+}
+
+questions.addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-message]");
+  if (!button || activeJumpSession() === undefined) return;
+  const row = findJumpRow(button.dataset.message);
+  if (!row) return;
+  recordJump(row.message.id);
+  selectJumpRow(row);
 });
 search.addEventListener("input", () => {
   updateIndex();
-  questions.scrollTop = 0;
+  questions.scrollTop = search.value.trim() ? 0 : questions.scrollHeight;
 });
 updateIndex();
 
@@ -415,7 +486,33 @@ function followLatest() {
   if (follow && !(document.activeElement === promptInput && promptInput.value)) latest();
 }
 
-document.querySelector("#latest").addEventListener("click", latest);
+const latestButton = document.querySelector("#latest");
+latestButton.addEventListener("click", () => {
+  recordJump(null);
+  selectJumpRow(undefined);
+  latest();
+});
+window.addEventListener("keydown", (event) => {
+  if (event.defaultPrevented || event.isComposing || !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey
+    || document.querySelector("dialog[open]")) return;
+  if (document.activeElement?.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])")) return;
+  const { jumpBack, jumpForward } = DEFAULT_APP_KEYBINDINGS;
+  const step = event.key === jumpBack ? -1 : event.key === jumpForward ? 1 : 0;
+  if (!step || activeJumpSession() === undefined || jumpHistory.entries.length <= 1) return;
+  event.preventDefault();
+  for (let cursor = jumpHistory.cursor + step; cursor >= 0 && cursor < jumpHistory.entries.length; cursor += step) {
+    const id = jumpHistory.entries[cursor];
+    const row = id === null ? undefined : findJumpRow(id);
+    if (id !== null && !row) continue; // A branch change can hide a previously visited question.
+    jumpHistory.cursor = cursor;
+    selectJumpRow(row);
+    if (!row) {
+      latestButton.focus({ preventScroll: true });
+      latest();
+    }
+    break;
+  }
+});
 window.addEventListener("scroll", () => {
   // The history list can extend below the conversation; browsing it should not follow new replies.
   const offset = conversation.getBoundingClientRect().bottom - window.innerHeight;
@@ -466,6 +563,9 @@ function changeSession(next) {
     follow = true;
   }
   sessionId = next;
+  jumpHistory.entries.length = 1;
+  jumpHistory.cursor = 0;
+  favorites = loadFavorites(next);
   leaf = undefined;
   sentAt = undefined;
   lastNotice = undefined;

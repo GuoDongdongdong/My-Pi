@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { findPi } from "./launcher-platform.mjs";
@@ -15,7 +15,7 @@ try {
   if (platform() !== "darwin" && platform() !== "win32") throw new Error("Pi 工作台双击启动器仅适用于 macOS 和 Windows。");
   const agent = process.env.PI_CODING_AGENT_DIR?.replace(/^~[\\/]/, `${homedir()}/`);
   const settings = {
-    PiNode: process.execPath,
+    PiNode: platform() === "darwin" ? await macNodePath() : process.execPath,
     PiCLI: await findPi(),
     PiWorkspaceScript: fileURLToPath(new URL("./workspace.mjs", import.meta.url)),
     PiProjectDirectory: process.cwd(),
@@ -27,6 +27,17 @@ try {
 } catch (error) {
   console.error(error.stderr?.trim() || error.message);
   process.exitCode = 1;
+}
+
+async function macNodePath() {
+  const executable = await realpath(process.execPath);
+  // Keep the PATH symlink when it refers to this Node. Homebrew retargets it on upgrade.
+  for (const directory of (process.env.PATH ?? "").split(delimiter)) {
+    if (!directory.startsWith("/")) continue;
+    const candidate = join(directory, "node");
+    if (await realpath(candidate).catch(() => undefined) === executable) return candidate;
+  }
+  return process.execPath;
 }
 
 async function installMacLauncher(settings) {
